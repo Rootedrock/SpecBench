@@ -36,7 +36,8 @@
     ],
     "asarUnpack": [
       "dist/**/*",
-      "dist-server/**/*"
+      "dist-server/**/*",
+      "node_modules/**/*"
     ],
     "linux": {
       "target": ["AppImage", "deb"],
