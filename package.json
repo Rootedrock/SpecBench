@@ -5,6 +5,8 @@
   "type": "module",
   "main": "electron/main.cjs",
   "description": "SmartSpec - Adaptive Silicon & Performance Telemetry Workbench for Desktop PCs and Laptops",
+  "author": "SmartSpec Maintainers <maintainers@smartspec.local>",
+  "license": "MIT",
   "scripts": {
     "dev": "concurrently -n \"API,WEB\" -c \"cyan,magenta\" \"tsx watch server/index.ts\" \"vite\"",
     "dev:web": "vite",
@@ -22,6 +24,7 @@
   "build": {
     "appId": "com.smartspec.workbench",
     "productName": "SmartSpec",
+    "npmRebuild": false,
     "directories": {
       "output": "release"
     },
@@ -37,10 +40,12 @@
     ],
     "linux": {
       "target": ["AppImage", "deb"],
-      "category": "Utility"
+      "category": "Utility",
+      "maintainer": "SmartSpec Maintainers <maintainers@smartspec.local>"
     },
     "win": {
-      "target": ["nsis", "portable"]
+      "target": ["nsis", "portable"],
+      "signAndEditExecutable": false
     }
   },
   "dependencies": {
