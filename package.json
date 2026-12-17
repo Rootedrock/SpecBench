@@ -1,0 +1,67 @@
+{
+  "name": "smartspec",
+  "version": "1.0.0",
+  "private": false,
+  "type": "module",
+  "main": "electron/main.cjs",
+  "description": "SmartSpec - Adaptive Silicon & Performance Telemetry Workbench for Desktop PCs and Laptops",
+  "scripts": {
+    "dev": "concurrently -n \"API,WEB\" -c \"cyan,magenta\" \"tsx watch server/index.ts\" \"vite\"",
+    "dev:web": "vite",
+    "dev:api": "tsx watch server/index.ts",
+    "build": "vite build",
+    "build:server": "tsc -p tsconfig.server.build.json",
+    "build:all": "npm run build && npm run build:server",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
+    "test": "tsx --test tests/engine.test.ts",
+    "start": "NODE_ENV=production node dist-server/server/index.js",
+    "agent": "node agent/smartspec-agent.mjs",
+    "desktop:linux": "npm run build:all && npx electron-builder --linux AppImage deb",
+    "desktop:win": "npm run build:all && npx electron-builder --win nsis portable"
+  },
+  "build": {
+    "appId": "com.smartspec.workbench",
+    "productName": "SmartSpec",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "electron/**/*",
+      "dist/**/*",
+      "dist-server/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "dist/**/*",
+      "dist-server/**/*"
+    ],
+    "linux": {
+      "target": ["AppImage", "deb"],
+      "category": "Utility"
+    },
+    "win": {
+      "target": ["nsis", "portable"]
+    }
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^5.1.0",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.4",
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.1",
+    "@types/node": "^22.15.3",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "concurrently": "^9.1.2",
+    "tailwindcss": "^4.1.4",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

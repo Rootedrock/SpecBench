@@ -1,0 +1,656 @@
+import { matchCpuBenchmark, matchGpuBenchmark } from '../data/benchmarks';
+import type { GpuClass, SystemProfile } from '../types/smartspec';
+
+interface NavigatorExtended extends Navigator {
+  deviceMemory?: number;
+  userAgentData?: {
+    platform?: string;
+    mobile?: boolean;
+    getHighEntropyValues?: (hints: string[]) => Promise<{
+      architecture?: string;
+      bitness?: string;
+      platformVersion?: string;
+      model?: string;
+    }>;
+  };
+  getBattery?: () => Promise<{
+    charging: boolean;
+    level: number;
+  }>;
+  gpu?: unknown;
+}
+
+function estimateRefreshRateHz(sampleMs = 350): Promise<number | null> {
+  if (typeof window === 'undefined' || typeof requestAnimationFrame === 'undefined') {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    const timestamps: number[] = [];
+    const start = performance.now();
+    function step(now: number) {
+      timestamps.push(now);
+      if (now - start < sampleMs && timestamps.length < 60) {
+        requestAnimationFrame(step);
+      } else {
+        if (timestamps.length < 5) {
+          resolve(null);
+          return;
+        }
+        const deltas: number[] = [];
+        for (let i = 1; i < timestamps.length; i++) {
+          deltas.push(timestamps[i] - timestamps[i - 1]);
+        }
+        deltas.sort((a, b) => a - b);
+        const medianDelta = deltas[Math.floor(deltas.length / 2)];
+        if (!medianDelta || medianDelta <= 0) {
+          resolve(null);
+          return;
+        }
+        const rawHz = 1000 / medianDelta;
+        const standardRates = [60, 75, 90, 120, 144, 165, 180, 240, 300, 360];
+        const snapped = standardRates.reduce((prev, curr) =>
+          Math.abs(curr - rawHz) < Math.abs(prev - rawHz) ? curr : prev
+        );
+        resolve(Math.abs(snapped - rawHz) <= 6 ? snapped : Math.round(rawHz));
+      }
+    }
+    requestAnimationFrame(step);
+  });
+}
+
+function detectWebGlGpu(): {
+  vendor: string | null;
+  renderer: string | null;
+  apis: string[];
+} {
+  if (typeof document === 'undefined') {
+    return { vendor: null, renderer: null, apis: [] };
+  }
+  const apis: string[] = [];
+  let vendor: string | null = null;
+  let renderer: string | null = null;
+
+  try {
+    const canvas = document.createElement('canvas');
+    const gl2 = canvas.getContext('webgl2');
+    const gl = gl2 || canvas.getContext('webgl');
+    if (gl2) apis.push('WebGL 2.0');
+    else if (gl) apis.push('WebGL 1.0');
+
+    if (gl) {
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      if (ext) {
+        const unmaskedVendor = gl.getParameter(ext.UNMASKED_VENDOR_WEBGL);
+        const unmaskedRenderer = gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);
+        vendor = typeof unmaskedVendor === 'string' && unmaskedVendor ? unmaskedVendor : null;
+        renderer = typeof unmaskedRenderer === 'string' && unmaskedRenderer ? unmaskedRenderer : null;
+      } else {
+        const v = gl.getParameter(gl.VENDOR);
+        const r = gl.getParameter(gl.RENDERER);
+        vendor = typeof v === 'string' ? v : null;
+        renderer = typeof r === 'string' ? r : null;
+      }
+    }
+  } catch {
+    // Ignore blocked WebGL context
+  }
+
+  if (typeof navigator !== 'undefined' && 'gpu' in navigator && (navigator as NavigatorExtended).gpu) {
+    apis.push('WebGPU');
+  }
+
+  return { vendor, renderer, apis };
+}
+
+function cleanRendererModel(raw: string | null): string | null {
+  if (!raw) return null;
+  // Strip ANGLE wrapper e.g. "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Direct3D11...)"
+  const angleMatch = raw.match(/ANGLE\s*\([^,]+,\s*([^,(]+)/i);
+  if (angleMatch?.[1]) {
+    return angleMatch[1]
+      .replace(/Direct3D\d+.*|OpenGL.*|Vulkan.*/i, '')
+      .trim();
+  }
+  return raw.replace(/\s*\(0x[0-9a-f]+\)/gi, '').trim();
+}
+
+function inferGpuVendor(text: string | null): string | null {
+  if (!text) return null;
+  const lower = text.toLowerCase();
+  if (lower.includes('nvidia') || lower.includes('geforce') || lower.includes('rtx') || lower.includes('gtx')) {
+    return 'NVIDIA';
+  }
+  if (lower.includes('amd') || lower.includes('radeon') || lower.includes('ati')) {
+    return 'AMD';
+  }
+  if (lower.includes('intel') || lower.includes('iris') || lower.includes('uhd') || lower.includes('arc')) {
+    return 'Intel';
+  }
+  if (lower.includes('apple')) {
+    return 'Apple';
+  }
+  return null;
+}
+
+function inferGpuClassFromString(renderer: string | null): GpuClass | null {
+  if (!renderer) return null;
+  const lower = renderer.toLowerCase();
+  if (
+    lower.includes('iris') ||
+    lower.includes('uhd') ||
+    lower.includes('vega') ||
+    lower.includes('780m') ||
+    lower.includes('apple') ||
+    lower.includes('llvmpipe') ||
+    lower.includes('swiftshader')
+  ) {
+    return 'integrated';
+  }
+  if (lower.includes('laptop') || lower.includes('mobile') || lower.includes('max-q')) {
+    return 'laptop_dedicated';
+  }
+  // Ambiguous discrete GPU strings from browser cannot be guaranteed desktop vs laptop!
+  return null;
+}
+
+function parseOsFromUserAgent(ua: string): { osName: string | null; osVersion: string | null; arch: string | null } {
+  let osName: string | null = null;
+  let osVersion: string | null = null;
+  let arch: string | null = null;
+
+  if (/Windows NT 10\.0/i.test(ua)) {
+    osName = 'Windows';
+    osVersion = '10 / 11';
+  } else if (/Mac OS X ([0-9_]+)/i.test(ua)) {
+    osName = 'macOS';
+    osVersion = ua.match(/Mac OS X ([0-9_]+)/i)?.[1]?.replace(/_/g, '.') ?? null;
+  } else if (/Ubuntu/i.test(ua)) {
+    osName = 'Linux (Ubuntu)';
+  } else if (/Linux/i.test(ua)) {
+    osName = 'Linux';
+  }
+
+  if (/x86_64|Win64|WOW64|amd64/i.test(ua)) arch = 'x86_64';
+  else if (/arm64|aarch64/i.test(ua)) arch = 'ARM64';
+
+  return { osName, osVersion, arch };
+}
+
+/**
+ * Browser-based hardware detection (Section 2).
+ * Strictly avoids fabricating inaccessible values (VRAM, exact CPU model, clock speeds,
+ * NVMe/SSD vs HDD, GPU TGP, thermals). Missing items remain `null`.
+ */
+export async function detectBrowserHardware(): Promise<SystemProfile> {
+  const nav = navigator as NavigatorExtended;
+  const uaInfo = parseOsFromUserAgent(navigator.userAgent || '');
+
+  let architecture = uaInfo.arch;
+  let osName = uaInfo.osName;
+  let osVersion = uaInfo.osVersion;
+
+  if (nav.userAgentData?.getHighEntropyValues) {
+    try {
+      const high = await nav.userAgentData.getHighEntropyValues([
+        'architecture',
+        'bitness',
+        'platformVersion',
+      ]);
+      if (high.architecture) {
+        architecture = high.bitness ? `${high.architecture} (${high.bitness}-bit)` : high.architecture;
+      }
+      if (nav.userAgentData.platform) {
+        osName = nav.userAgentData.platform;
+      }
+      if (high.platformVersion && osName === 'Windows') {
+        const major = parseInt(high.platformVersion.split('.')[0] || '0', 10);
+        osVersion = major >= 13 ? '11' : '10';
+      }
+    } catch {
+      // Ignore permission rejection
+    }
+  }
+
+  const threads = typeof navigator.hardwareConcurrency === 'number' ? navigator.hardwareConcurrency : null;
+  const browserRam = typeof nav.deviceMemory === 'number' ? nav.deviceMemory : null;
+
+  const webgl = detectWebGlGpu();
+  const cleanedGpu = cleanRendererModel(webgl.renderer);
+  const gpuVendor = inferGpuVendor(cleanedGpu || webgl.vendor);
+  const inferredClass = inferGpuClassFromString(cleanedGpu);
+  const matchedGpu = matchGpuBenchmark(cleanedGpu, inferredClass);
+
+  // Battery detection (often indicates a laptop if battery exists and isn't 100% permanent AC desktop)
+  let batteryPercent: number | null = null;
+  let acAdapterConnected: boolean | null = null;
+  let inferredDeviceCategory: 'desktop' | 'laptop' | null = null;
+
+  if (nav.getBattery) {
+    try {
+      const bat = await nav.getBattery();
+      batteryPercent = Math.round(bat.level * 100);
+      acAdapterConnected = bat.charging;
+      // Only infer laptop if battery level < 100 or not charging (desktop UPS/no-battery usually reports charging:true level:1)
+      if (!bat.charging || bat.level < 0.99) {
+        inferredDeviceCategory = 'laptop';
+      }
+    } catch {
+      // Unsupported
+    }
+  }
+
+  // Storage API only reveals browser origin quota, NOT physical SSD/HDD capacity or drive type
+  let quotaAvailGb: number | null = null;
+  let quotaTotalGb: number | null = null;
+  if (navigator.storage?.estimate) {
+    try {
+      const est = await navigator.storage.estimate();
+      if (typeof est.quota === 'number' && typeof est.usage === 'number') {
+        quotaTotalGb = Number((est.quota / 1024 ** 3).toFixed(1));
+        quotaAvailGb = Number(((est.quota - est.usage) / 1024 ** 3).toFixed(1));
+      }
+    } catch {
+      // Unsupported
+    }
+  }
+
+  const refreshRateHz = await estimateRefreshRateHz();
+  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+  const screenW = typeof window !== 'undefined' ? Math.round(window.screen.width * dpr) : null;
+  const screenH = typeof window !== 'undefined' ? Math.round(window.screen.height * dpr) : null;
+
+  return {
+    id: 'active-system',
+    name: 'Detected Device (Browser Scan)',
+    deviceCategory: inferredDeviceCategory,
+    osName,
+    osVersion,
+    deviceManufacturer: null,
+    deviceModel: null,
+    cpu: {
+      manufacturer: null,
+      model: null, // Browsers intentionally hide exact CPU model strings
+      cores: null, // Only logical threads are exposed via hardwareConcurrency
+      threads,
+      baseClockGhz: null,
+      maxClockGhz: null,
+      architecture,
+      tdpWatts: null,
+      benchmarkId: null,
+    },
+    gpu: {
+      manufacturer: gpuVendor,
+      model: cleanedGpu,
+      gpuClass: matchedGpu?.kind ?? inferredClass,
+      vramGb: matchedGpu?.desktop?.vramGb ?? matchedGpu?.laptop?.vramGb ?? null,
+      graphicsApis: webgl.apis,
+      rawRendererString: webgl.renderer,
+      benchmarkId: matchedGpu?.id ?? null,
+      supportsDlss:
+        matchedGpu?.desktop?.supportsDlss ??
+        matchedGpu?.laptop?.supportsDlss ??
+        (gpuVendor === 'NVIDIA' && /rtx/i.test(cleanedGpu || '')),
+      supportsFsr: true,
+      supportsXess: gpuVendor !== 'Apple',
+      supportsRayTracing:
+        matchedGpu?.desktop?.supportsRayTracing ??
+        matchedGpu?.laptop?.supportsRayTracing ??
+        /rtx|rx 6\d00|rx 7\d00|arc/i.test(cleanedGpu || ''),
+      supportsCuda: gpuVendor === 'NVIDIA',
+    },
+    ram: {
+      totalGb: browserRam,
+      availableGb: null,
+      utilizationPercent: null,
+      type: null,
+      speedMhz: null,
+      channelConfig: 'unknown',
+      browserCapped: browserRam !== null && browserRam >= 8,
+    },
+    storage: {
+      type: 'unknown',
+      availableGb: quotaAvailGb,
+      totalGb: quotaTotalGb,
+      isBrowserQuotaOnly: quotaTotalGb !== null,
+    },
+    display: {
+      widthPx: screenW,
+      heightPx: screenH,
+      refreshRateHz,
+      refreshRateEstimated: refreshRateHz !== null,
+      scaleFactor: dpr,
+    },
+    desktop: {
+      cpuCoolerType: 'unknown',
+      gpuCoolingType: 'unknown',
+      caseAirflow: 'unknown',
+      psuWattage: null,
+      ambientTempC: null,
+      cpuTempC: null,
+      gpuTempC: null,
+      overclockingEnabled: false,
+    },
+    laptop: {
+      manufacturer: null,
+      model: null,
+      gpuTgpWatts: null,
+      dynamicBoostSupported: null,
+      dynamicBoostWatts: null,
+      hybridGraphics: 'unknown',
+      coolingTier: 'unknown',
+      thermalThrottling: 'unknown',
+      batteryCapacityWh: null,
+      batteryPercent,
+      acAdapterConnected,
+      powerMode: 'unknown',
+      cpuPowerLimitWatts: null,
+      cpuTempC: null,
+      gpuTempC: null,
+    },
+    provenance: {
+      cpu: threads ? 'browser' : 'unknown',
+      gpu: cleanedGpu ? 'browser' : 'unknown',
+      ram: browserRam ? 'browser' : 'unknown',
+      storage: quotaTotalGb ? 'browser' : 'unknown',
+      display: screenW ? 'browser' : 'unknown',
+      powerThermal: batteryPercent !== null ? 'browser' : 'unknown',
+    },
+    lastScannedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Curated realistic presets so users can test Desktop vs Laptop vs Integrated intelligence immediately
+ * or load a baseline template before customizing.
+ */
+export function createSampleProfile(preset: 'gaming-laptop' | 'gaming-desktop' | 'ultrabook-igpu'): SystemProfile {
+  if (preset === 'gaming-desktop') {
+    const gpu = matchGpuBenchmark('RTX 4070 Super', 'desktop_dedicated')!;
+    const cpu = matchCpuBenchmark('Ryzen 7 7800X3D', 'desktop')!;
+    return {
+      id: 'preset-desktop',
+      name: 'Custom Gaming Desktop (RTX 4070 Super)',
+      deviceCategory: 'desktop',
+      osName: 'Windows',
+      osVersion: '11',
+      deviceManufacturer: 'Custom ATX Build',
+      deviceModel: 'B650 + Mid-Tower Mesh',
+      cpu: {
+        manufacturer: 'AMD',
+        model: cpu.desktop!.name,
+        cores: cpu.desktop!.cores,
+        threads: cpu.desktop!.threads,
+        baseClockGhz: cpu.desktop!.baseClockGhz,
+        maxClockGhz: cpu.desktop!.boostClockGhz,
+        architecture: cpu.desktop!.architecture,
+        tdpWatts: cpu.desktop!.tdpWatts,
+        benchmarkId: cpu.id,
+      },
+      gpu: {
+        manufacturer: 'NVIDIA',
+        model: gpu.desktop!.name,
+        gpuClass: 'desktop_dedicated',
+        vramGb: gpu.desktop!.vramGb,
+        graphicsApis: ['DirectX 12 Ultimate', 'Vulkan 1.3', 'CUDA 12', 'WebGL 2.0'],
+        rawRendererString: gpu.desktop!.name,
+        benchmarkId: gpu.id,
+        supportsDlss: true,
+        supportsFsr: true,
+        supportsXess: true,
+        supportsRayTracing: true,
+        supportsCuda: true,
+      },
+      ram: {
+        totalGb: 32,
+        availableGb: 24.5,
+        utilizationPercent: 23,
+        type: 'DDR5',
+        speedMhz: 6000,
+        channelConfig: 'dual',
+        browserCapped: false,
+      },
+      storage: {
+        type: 'NVMe SSD',
+        availableGb: 740,
+        totalGb: 2000,
+        isBrowserQuotaOnly: false,
+      },
+      display: {
+        widthPx: 2560,
+        heightPx: 1440,
+        refreshRateHz: 165,
+        refreshRateEstimated: false,
+        scaleFactor: 1,
+      },
+      desktop: {
+        cpuCoolerType: 'air_tower',
+        gpuCoolingType: 'triple_fan',
+        caseAirflow: 'high_airflow',
+        psuWattage: 750,
+        ambientTempC: 24,
+        cpuTempC: 62,
+        gpuTempC: 65,
+        overclockingEnabled: false,
+      },
+      laptop: {
+        manufacturer: null,
+        model: null,
+        gpuTgpWatts: null,
+        dynamicBoostSupported: null,
+        dynamicBoostWatts: null,
+        hybridGraphics: 'unknown',
+        coolingTier: 'unknown',
+        thermalThrottling: 'unknown',
+        batteryCapacityWh: null,
+        batteryPercent: null,
+        acAdapterConnected: null,
+        powerMode: 'unknown',
+        cpuPowerLimitWatts: null,
+        cpuTempC: null,
+        gpuTempC: null,
+      },
+      provenance: {
+        cpu: 'manual',
+        gpu: 'manual',
+        ram: 'manual',
+        storage: 'manual',
+        display: 'manual',
+        powerThermal: 'manual',
+      },
+      lastScannedAt: new Date().toISOString(),
+    };
+  }
+
+  if (preset === 'ultrabook-igpu') {
+    const gpu = matchGpuBenchmark('Radeon 780M', 'integrated')!;
+    const cpu = matchCpuBenchmark('Ryzen 7 7840HS', 'laptop')!;
+    return {
+      id: 'preset-ultrabook',
+      name: 'Thin & Light Ultrabook (Radeon 780M iGPU)',
+      deviceCategory: 'laptop',
+      osName: 'Linux (Ubuntu)',
+      osVersion: '24.04',
+      deviceManufacturer: 'Lenovo',
+      deviceModel: 'ThinkPad / IdeaPad Pro 14',
+      cpu: {
+        manufacturer: 'AMD',
+        model: cpu.laptop!.name,
+        cores: cpu.laptop!.cores,
+        threads: cpu.laptop!.threads,
+        baseClockGhz: cpu.laptop!.baseClockGhz,
+        maxClockGhz: cpu.laptop!.boostClockGhz,
+        architecture: cpu.laptop!.architecture,
+        tdpWatts: 35,
+        benchmarkId: cpu.id,
+      },
+      gpu: {
+        manufacturer: 'AMD',
+        model: gpu.integrated!.name,
+        gpuClass: 'integrated',
+        vramGb: 2, // Shared UMA allocation
+        graphicsApis: ['Vulkan 1.3', 'OpenGL 4.6', 'DirectX 12', 'WebGL 2.0'],
+        rawRendererString: gpu.integrated!.name,
+        benchmarkId: gpu.id,
+        supportsDlss: false,
+        supportsFsr: true,
+        supportsXess: true,
+        supportsRayTracing: false,
+        supportsCuda: false,
+      },
+      ram: {
+        totalGb: 16,
+        availableGb: 10.2,
+        utilizationPercent: 36,
+        type: 'LPDDR5X',
+        speedMhz: 6400,
+        channelConfig: 'dual',
+        browserCapped: false,
+      },
+      storage: {
+        type: 'NVMe SSD',
+        availableGb: 310,
+        totalGb: 512,
+        isBrowserQuotaOnly: false,
+      },
+      display: {
+        widthPx: 1920,
+        heightPx: 1200,
+        refreshRateHz: 120,
+        refreshRateEstimated: false,
+        scaleFactor: 1,
+      },
+      desktop: {
+        cpuCoolerType: 'unknown',
+        gpuCoolingType: 'unknown',
+        caseAirflow: 'unknown',
+        psuWattage: null,
+        ambientTempC: null,
+        cpuTempC: null,
+        gpuTempC: null,
+        overclockingEnabled: false,
+      },
+      laptop: {
+        manufacturer: 'Lenovo',
+        model: 'IdeaPad Pro 14APH8',
+        gpuTgpWatts: null,
+        dynamicBoostSupported: false,
+        dynamicBoostWatts: 0,
+        hybridGraphics: 'igpu_only',
+        coolingTier: 'thin_light',
+        thermalThrottling: 'none',
+        batteryCapacityWh: 75,
+        batteryPercent: 82,
+        acAdapterConnected: true,
+        powerMode: 'balanced',
+        cpuPowerLimitWatts: 35,
+        cpuTempC: 68,
+        gpuTempC: 66,
+      },
+      provenance: {
+        cpu: 'manual',
+        gpu: 'manual',
+        ram: 'manual',
+        storage: 'manual',
+        display: 'manual',
+        powerThermal: 'manual',
+      },
+      lastScannedAt: new Date().toISOString(),
+    };
+  }
+
+  // Default: Gaming Laptop (RTX 4060 Laptop 100W)
+  const gpu = matchGpuBenchmark('RTX 4060', 'laptop_dedicated')!;
+  const cpu = matchCpuBenchmark('i7-13700H', 'laptop')!;
+  return {
+    id: 'preset-gaming-laptop',
+    name: 'Performance Gaming Laptop (RTX 4060 100W)',
+    deviceCategory: 'laptop',
+    osName: 'Windows',
+    osVersion: '11',
+    deviceManufacturer: 'ASUS',
+    deviceModel: 'ROG Zephyrus / TUF Gaming F15',
+    cpu: {
+      manufacturer: 'Intel',
+      model: cpu.laptop!.name,
+      cores: cpu.laptop!.cores,
+      threads: cpu.laptop!.threads,
+      baseClockGhz: cpu.laptop!.baseClockGhz,
+      maxClockGhz: cpu.laptop!.boostClockGhz,
+      architecture: cpu.laptop!.architecture,
+      tdpWatts: 45,
+      benchmarkId: cpu.id,
+    },
+    gpu: {
+      manufacturer: 'NVIDIA',
+      model: gpu.laptop!.name,
+      gpuClass: 'laptop_dedicated',
+      vramGb: gpu.laptop!.vramGb,
+      graphicsApis: ['DirectX 12 Ultimate', 'Vulkan 1.3', 'CUDA 12', 'WebGL 2.0'],
+      rawRendererString: gpu.laptop!.name,
+      benchmarkId: gpu.id,
+      supportsDlss: true,
+      supportsFsr: true,
+      supportsXess: true,
+      supportsRayTracing: true,
+      supportsCuda: true,
+    },
+    ram: {
+      totalGb: 16,
+      availableGb: 11.2,
+      utilizationPercent: 30,
+      type: 'DDR5',
+      speedMhz: 4800,
+      channelConfig: 'dual',
+      browserCapped: false,
+    },
+    storage: {
+      type: 'NVMe SSD',
+      availableGb: 420,
+      totalGb: 1000,
+      isBrowserQuotaOnly: false,
+    },
+    display: {
+      widthPx: 1920,
+      heightPx: 1080,
+      refreshRateHz: 144,
+      refreshRateEstimated: false,
+      scaleFactor: 1,
+    },
+    desktop: {
+      cpuCoolerType: 'unknown',
+      gpuCoolingType: 'unknown',
+      caseAirflow: 'unknown',
+      psuWattage: null,
+      ambientTempC: null,
+      cpuTempC: null,
+      gpuTempC: null,
+      overclockingEnabled: false,
+    },
+    laptop: {
+      manufacturer: 'ASUS',
+      model: 'ROG / TUF Gaming 15',
+      gpuTgpWatts: 100,
+      dynamicBoostSupported: true,
+      dynamicBoostWatts: 25,
+      hybridGraphics: 'optimus_hybrid',
+      coolingTier: 'mainstream_dual_fan',
+      thermalThrottling: 'none',
+      batteryCapacityWh: 90,
+      batteryPercent: 94,
+      acAdapterConnected: true,
+      powerMode: 'balanced',
+      cpuPowerLimitWatts: 65,
+      cpuTempC: 76,
+      gpuTempC: 72,
+    },
+    provenance: {
+      cpu: 'manual',
+      gpu: 'manual',
+      ram: 'manual',
+      storage: 'manual',
+      display: 'manual',
+      powerThermal: 'manual',
+    },
+    lastScannedAt: new Date().toISOString(),
+  };
+}

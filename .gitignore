@@ -1,0 +1,30 @@
+# Dependencies & build artifacts
+node_modules/
+dist/
+dist-server/
+release/
+
+# Local SQLite database & user telemetry logs (never commit personal machine data)
+server/data/*.db
+server/data/*.db-wal
+server/data/*.db-shm
+server/data/
+
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*credentials*.json
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*
+.vscode/
+.idea/

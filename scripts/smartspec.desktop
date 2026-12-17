@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=SmartSpec
+Comment=Hardware & Game Optimization Workbench
+Exec=bash -lc "cd $HOME/smartspec && ./scripts/launch-linux.sh"
+Terminal=true
+Categories=Utility;System;Game;
