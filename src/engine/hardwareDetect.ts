@@ -1,6 +1,21 @@
 import { matchCpuBenchmark, matchGpuBenchmark } from '../data/benchmarks';
 import type { GpuClass, SystemProfile } from '../types/smartspec';
 
+interface WebGpuAdapterLike {
+  info?: {
+    vendor?: string;
+    architecture?: string;
+    device?: string;
+    description?: string;
+  };
+  requestAdapterInfo?: () => Promise<{
+    vendor?: string;
+    architecture?: string;
+    device?: string;
+    description?: string;
+  }>;
+}
+
 interface NavigatorExtended extends Navigator {
   deviceMemory?: number;
   userAgentData?: {
@@ -17,7 +32,9 @@ interface NavigatorExtended extends Navigator {
     charging: boolean;
     level: number;
   }>;
-  gpu?: unknown;
+  gpu?: {
+    requestAdapter?: () => Promise<WebGpuAdapterLike | null>;
+  };
 }
 
 function estimateRefreshRateHz(sampleMs = 350): Promise<number | null> {
@@ -102,16 +119,33 @@ function detectWebGlGpu(): {
   return { vendor, renderer, apis };
 }
 
-function cleanRendererModel(raw: string | null): string | null {
+export function cleanRendererModel(raw: string | null): string | null {
   if (!raw) return null;
-  // Strip ANGLE wrapper e.g. "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Direct3D11...)"
-  const angleMatch = raw.match(/ANGLE\s*\([^,]+,\s*([^,(]+)/i);
-  if (angleMatch?.[1]) {
-    return angleMatch[1]
-      .replace(/Direct3D\d+.*|OpenGL.*|Vulkan.*/i, '')
-      .trim();
+  const noMarks = raw.replace(/\((?:TM|R)\)/gi, '');
+  // Handle ANGLE (Vendor, Device Name (0x...) Direct3D11/OpenGL/Vulkan...)
+  const angleMatch = noMarks.match(/ANGLE\s*\([^,]+,\s*([^,]+)/i);
+  const base = angleMatch?.[1] ?? noMarks;
+  return base
+    .replace(/\s*\(0x[0-9a-f]+\)/gi, '')
+    .replace(/\s*(Direct3D\d+|D3D\d+|OpenGL|Vulkan|vs_\d+_\d+|ps_\d+_\d+).*$/i, '')
+    .replace(/^Mesa\s+/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function detectWebGpuInfo(): Promise<{ description: string | null; vendor: string | null }> {
+  try {
+    const nav = navigator as NavigatorExtended;
+    const adapter = await nav.gpu?.requestAdapter?.();
+    if (!adapter) return { description: null, vendor: null };
+    const info = adapter.info ?? (await adapter.requestAdapterInfo?.());
+    return {
+      description: info?.description || info?.device || null,
+      vendor: info?.vendor || null,
+    };
+  } catch {
+    return { description: null, vendor: null };
   }
-  return raw.replace(/\s*\(0x[0-9a-f]+\)/gi, '').trim();
 }
 
 function inferGpuVendor(text: string | null): string | null {
@@ -214,11 +248,14 @@ export async function detectBrowserHardware(): Promise<SystemProfile> {
   const threads = typeof navigator.hardwareConcurrency === 'number' ? navigator.hardwareConcurrency : null;
   const browserRam = typeof nav.deviceMemory === 'number' ? nav.deviceMemory : null;
 
-  const webgl = detectWebGlGpu();
-  const cleanedGpu = cleanRendererModel(webgl.renderer);
-  const gpuVendor = inferGpuVendor(cleanedGpu || webgl.vendor);
-  const inferredClass = inferGpuClassFromString(cleanedGpu);
-  const matchedGpu = matchGpuBenchmark(cleanedGpu, inferredClass);
+  const [webgl, webgpuInfo] = await Promise.all([
+    Promise.resolve(detectWebGlGpu()),
+    detectWebGpuInfo(),
+  ]);
+  const cleanedGpu = cleanRendererModel(webgl.renderer) || cleanRendererModel(webgpuInfo.description);
+  const gpuVendor = inferGpuVendor(cleanedGpu || webgl.vendor || webgpuInfo.vendor);
+  const inferredClass = inferGpuClassFromString(cleanedGpu || webgl.renderer);
+  const matchedGpu = matchGpuBenchmark(cleanedGpu || webgl.renderer, inferredClass);
 
   // Battery detection (often indicates a laptop if battery exists and isn't 100% permanent AC desktop)
   let batteryPercent: number | null = null;
@@ -650,6 +687,105 @@ export function createSampleProfile(preset: 'gaming-laptop' | 'gaming-desktop' |
       storage: 'manual',
       display: 'manual',
       powerThermal: 'manual',
+    },
+    lastScannedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Imports JSON exported by smartspec-agent.mjs or our 1-line Windows/Linux CLI probes.
+ * Works directly inside the static GitHub Pages web app with zero backend required.
+ */
+export function parseImportedHardwareJson(rawText: string, base: SystemProfile): SystemProfile {
+  const data = JSON.parse(rawText) as Record<string, unknown>;
+
+  const str = (v: unknown): string | null =>
+    typeof v === 'string' && v.trim() ? v.trim() : null;
+  const num = (v: unknown): number | null =>
+    typeof v === 'number' && !Number.isNaN(v) ? v : typeof v === 'string' && v.trim() && !Number.isNaN(Number(v)) ? Number(v) : null;
+
+  const cpuModel = str(data.cpuModel ?? data.cpu);
+  const gpuModel = str(data.gpuModel ?? data.gpu ?? (typeof data.nvidiaSmi === 'string' ? data.nvidiaSmi.split(',')[0] : null));
+  const totalRamGb = num(data.totalRamGb ?? data.ramGb);
+  const vramGb = num(data.vramGb) ?? (typeof data.nvidiaSmi === 'string' ? Math.round((num(data.nvidiaSmi.split(',')[1]) ?? 0) / 1024) || null : null);
+  const gpuTempC = typeof data.nvidiaSmi === 'string' ? num(data.nvidiaSmi.split(',')[2]) : null;
+  const gpuTgpWatts = typeof data.nvidiaSmi === 'string' ? num(data.nvidiaSmi.split(',')[3]) : null;
+  const batteryPercent = num(data.batteryPercent);
+  const threads = num(data.logicalThreads ?? data.threads) ?? base.cpu.threads;
+  const cores = num(data.cores) ?? base.cpu.cores;
+  const storageRaw = str(data.storageType);
+  const storageType: SystemProfile['storage']['type'] =
+    storageRaw && /nvme/i.test(storageRaw)
+      ? 'NVMe SSD'
+      : storageRaw && /ssd/i.test(storageRaw)
+        ? 'SATA SSD'
+        : storageRaw && /hdd/i.test(storageRaw)
+          ? 'HDD'
+          : base.storage.type;
+
+  const deviceCat: SystemProfile['deviceCategory'] =
+    data.deviceCategory === 'laptop' || data.deviceCategory === 'desktop'
+      ? data.deviceCategory
+      : batteryPercent !== null
+        ? 'laptop'
+        : base.deviceCategory;
+
+  const gpuClass = inferGpuClassFromString(gpuModel) ?? (deviceCat === 'laptop' ? 'laptop_dedicated' : deviceCat === 'desktop' ? 'desktop_dedicated' : base.gpu.gpuClass);
+  const matchedGpu = matchGpuBenchmark(gpuModel, gpuClass);
+  const matchedCpu = matchCpuBenchmark(cpuModel, deviceCat);
+  const gpuVendor = inferGpuVendor(gpuModel) ?? base.gpu.manufacturer;
+
+  return {
+    ...base,
+    name: str(data.hostname) ? `${str(data.hostname)} (Imported Scan)` : 'Imported Device Scan',
+    deviceCategory: deviceCat,
+    osName: str(data.osName ?? data.platform) ?? base.osName,
+    cpu: {
+      ...base.cpu,
+      manufacturer: cpuModel ? (/amd|ryzen/i.test(cpuModel) ? 'AMD' : /intel/i.test(cpuModel) ? 'Intel' : base.cpu.manufacturer) : base.cpu.manufacturer,
+      model: cpuModel ?? base.cpu.model,
+      cores,
+      threads,
+      benchmarkId: matchedCpu?.id ?? base.cpu.benchmarkId,
+    },
+    gpu: {
+      ...base.gpu,
+      manufacturer: gpuVendor,
+      model: gpuModel ?? base.gpu.model,
+      gpuClass: matchedGpu?.kind ?? gpuClass,
+      vramGb: vramGb ?? matchedGpu?.desktop?.vramGb ?? matchedGpu?.laptop?.vramGb ?? base.gpu.vramGb,
+      benchmarkId: matchedGpu?.id ?? base.gpu.benchmarkId,
+      supportsDlss: matchedGpu?.desktop?.supportsDlss ?? matchedGpu?.laptop?.supportsDlss ?? (gpuVendor === 'NVIDIA' && /rtx/i.test(gpuModel || '')),
+      supportsRayTracing: matchedGpu?.desktop?.supportsRayTracing ?? matchedGpu?.laptop?.supportsRayTracing ?? /rtx|rx 6\d00|rx 7\d00|arc/i.test(gpuModel || ''),
+      supportsCuda: gpuVendor === 'NVIDIA',
+    },
+    ram: {
+      ...base.ram,
+      totalGb: totalRamGb ?? base.ram.totalGb,
+      browserCapped: totalRamGb !== null ? false : base.ram.browserCapped,
+    },
+    storage: {
+      ...base.storage,
+      type: storageType,
+      isBrowserQuotaOnly: storageType !== 'unknown' ? false : base.storage.isBrowserQuotaOnly,
+    },
+    laptop: {
+      ...base.laptop,
+      batteryPercent: batteryPercent ?? base.laptop.batteryPercent,
+      gpuTgpWatts: gpuTgpWatts ?? base.laptop.gpuTgpWatts,
+      gpuTempC: deviceCat === 'laptop' ? gpuTempC ?? base.laptop.gpuTempC : base.laptop.gpuTempC,
+    },
+    desktop: {
+      ...base.desktop,
+      gpuTempC: deviceCat === 'desktop' ? gpuTempC ?? base.desktop.gpuTempC : base.desktop.gpuTempC,
+    },
+    provenance: {
+      ...base.provenance,
+      cpu: cpuModel ? 'local_agent' : base.provenance.cpu,
+      gpu: gpuModel ? 'local_agent' : base.provenance.gpu,
+      ram: totalRamGb ? 'local_agent' : base.provenance.ram,
+      storage: storageType !== 'unknown' ? 'local_agent' : base.provenance.storage,
+      powerThermal: batteryPercent !== null || gpuTempC !== null ? 'local_agent' : base.provenance.powerThermal,
     },
     lastScannedAt: new Date().toISOString(),
   };

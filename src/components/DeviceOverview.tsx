@@ -1,7 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  ClipboardCopy,
+  Download,
   Laptop,
   Monitor,
   Radar,
@@ -9,7 +12,15 @@ import {
   Server,
   ShieldAlert,
   Sparkles,
+  Terminal,
 } from 'lucide-react';
+import {
+  DESKTOP_CPUS,
+  DESKTOP_GPUS,
+  INTEGRATED_GPUS,
+  LAPTOP_CPUS,
+  LAPTOP_GPUS,
+} from '../data/benchmarks';
 import type { ApplicationEntry, OptimizationResult, SystemProfile } from '../types/smartspec';
 import type { NavSection } from './CommandDeck';
 import { HardwareTopology } from './HardwareTopology';
@@ -20,12 +31,21 @@ interface DeviceOverviewProps {
   result: OptimizationResult;
   scanningMode: 'none' | 'browser' | 'agent';
   agentNotes: string[];
+  backendOnline: boolean;
   onRunBrowserScan: () => void;
   onRunLocalAgentScan: () => void;
+  onImportHardwareJson: (rawJson: string) => boolean;
+  onChangeSystem: (updater: (prev: SystemProfile) => SystemProfile) => void;
   onLoadPreset: (preset: 'gaming-laptop' | 'gaming-desktop' | 'ultrabook-igpu') => void;
   onSetDeviceCategory: (category: 'desktop' | 'laptop') => void;
   onNavigate: (section: NavSection) => void;
 }
+
+const WIN_CMD =
+  'powershell -NoProfile -Command "$c=(Get-CimInstance Win32_Processor|Select-Object -First 1);$g=(Get-CimInstance Win32_VideoController|Select-Object -First 1);$m=[math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB,1);$b=(Get-CimInstance Win32_Battery|Select-Object -First 1);@{cpuModel=$c.Name;cores=$c.NumberOfCores;threads=$c.NumberOfLogicalProcessors;gpuModel=$g.Name;vramGb=[math]::Round($g.AdapterRAM/1GB);totalRamGb=$m;deviceCategory=if($b){\\"laptop\\"}else{\\"desktop\\"};batteryPercent=if($b){$b.EstimatedChargeRemaining}else{$null}}|ConvertTo-Json -Compress"';
+
+const LINUX_CMD =
+  `node -e 'const os=require("os"),{execSync}=require("child_process");const run=c=>{try{return execSync(c,{encoding:"utf8"}).trim()}catch{return null}};console.log(JSON.stringify({hostname:os.hostname(),cpuModel:os.cpus()[0]?.model,logicalThreads:os.cpus().length,totalRamGb:+(os.totalmem()/1073741824).toFixed(1),gpuModel:run("nvidia-smi --query-gpu=name --format=csv,noheader || lspci | grep -iE \\"vga|3d\\" | head -n1 | cut -d: -f3-"),batteryPercent:Number(run("cat /sys/class/power_supply/BAT*/capacity 2>/dev/null"))||null}))'`;
 
 export const DeviceOverview: React.FC<DeviceOverviewProps> = ({
   system,
@@ -33,13 +53,135 @@ export const DeviceOverview: React.FC<DeviceOverviewProps> = ({
   result,
   scanningMode,
   agentNotes,
+  backendOnline,
   onRunBrowserScan,
   onRunLocalAgentScan,
+  onImportHardwareJson,
+  onChangeSystem,
   onLoadPreset,
   onSetDeviceCategory,
   onNavigate,
 }) => {
   const { validation, bottleneck, prediction } = result;
+  const [showCliImport, setShowCliImport] = useState(false);
+  const [importText, setImportText] = useState('');
+  const [importError, setImportError] = useState<string | null>(null);
+  const [copiedCmd, setCopiedCmd] = useState<'win' | 'linux' | null>(null);
+
+  const isLaptop = system.deviceCategory === 'laptop';
+
+  const handleCopyCmd = async (kind: 'win' | 'linux') => {
+    try {
+      await navigator.clipboard.writeText(kind === 'win' ? WIN_CMD : LINUX_CMD);
+      setCopiedCmd(kind);
+      setTimeout(() => setCopiedCmd(null), 2000);
+    } catch {
+      // ignore clipboard error
+    }
+  };
+
+  const handleImportSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setImportError(null);
+    if (!importText.trim()) return;
+    const ok = onImportHardwareJson(importText.trim());
+    if (ok) {
+      setImportText('');
+      setShowCliImport(false);
+    } else {
+      setImportError('Invalid JSON format. Copy the exact JSON output from the command above.');
+    }
+  };
+
+  const handleQuickCpu = (cpuId: string) => {
+    const cpu = [...LAPTOP_CPUS, ...DESKTOP_CPUS].find((c) => c.id === cpuId);
+    if (!cpu) return;
+    const isLapCpu = 'baseTdpWatts' in cpu;
+    onChangeSystem((prev) => ({
+      ...prev,
+      deviceCategory: prev.deviceCategory ?? (isLapCpu ? 'laptop' : 'desktop'),
+      cpu: {
+        manufacturer: cpu.vendor,
+        model: cpu.name,
+        cores: cpu.cores,
+        threads: cpu.threads,
+        baseClockGhz: cpu.baseClockGhz,
+        maxClockGhz: cpu.boostClockGhz,
+        architecture: cpu.architecture,
+        tdpWatts: isLapCpu ? cpu.baseTdpWatts : cpu.tdpWatts,
+        benchmarkId: cpu.id,
+      },
+      provenance: { ...prev.provenance, cpu: 'manual' },
+    }));
+  };
+
+  const handleQuickGpu = (gpuId: string) => {
+    const d = DESKTOP_GPUS.find((g) => g.id === gpuId);
+    if (d) {
+      onChangeSystem((prev) => ({
+        ...prev,
+        deviceCategory: 'desktop',
+        gpu: {
+          ...prev.gpu,
+          manufacturer: d.vendor,
+          model: d.name,
+          gpuClass: 'desktop_dedicated',
+          vramGb: d.vramGb,
+          benchmarkId: d.id,
+          supportsDlss: d.supportsDlss,
+          supportsFsr: d.supportsFsr,
+          supportsXess: d.supportsXess,
+          supportsRayTracing: d.supportsRayTracing,
+          supportsCuda: d.supportsCuda,
+        },
+        provenance: { ...prev.provenance, gpu: 'manual' },
+      }));
+      return;
+    }
+    const l = LAPTOP_GPUS.find((g) => g.id === gpuId);
+    if (l) {
+      onChangeSystem((prev) => ({
+        ...prev,
+        deviceCategory: 'laptop',
+        gpu: {
+          ...prev.gpu,
+          manufacturer: l.vendor,
+          model: l.name,
+          gpuClass: 'laptop_dedicated',
+          vramGb: l.vramGb,
+          benchmarkId: l.id,
+          supportsDlss: l.supportsDlss,
+          supportsFsr: l.supportsFsr,
+          supportsXess: l.supportsXess,
+          supportsRayTracing: l.supportsRayTracing,
+          supportsCuda: l.supportsCuda,
+        },
+        laptop: { ...prev.laptop, gpuTgpWatts: prev.laptop.gpuTgpWatts ?? l.referenceTgpWatts },
+        provenance: { ...prev.provenance, gpu: 'manual' },
+      }));
+      return;
+    }
+    const ig = INTEGRATED_GPUS.find((g) => g.id === gpuId);
+    if (ig) {
+      onChangeSystem((prev) => ({
+        ...prev,
+        gpu: {
+          ...prev.gpu,
+          manufacturer: ig.vendor,
+          model: ig.name,
+          gpuClass: 'integrated',
+          vramGb: 2,
+          benchmarkId: ig.id,
+          supportsDlss: false,
+          supportsFsr: ig.supportsFsr,
+          supportsXess: ig.supportsXess,
+          supportsRayTracing: false,
+          supportsCuda: false,
+        },
+        provenance: { ...prev.provenance, gpu: 'manual' },
+      }));
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -60,8 +202,8 @@ export const DeviceOverview: React.FC<DeviceOverviewProps> = ({
             <h2 className="text-2xl font-bold text-white tracking-tight">{system.name}</h2>
             <p className="text-xs text-slate-400 leading-relaxed">
               Analyzing <span className="text-emerald-300 font-semibold">{selectedApp.name}</span> ({selectedApp.category}) using{' '}
-              <span className="text-amber-300 font-semibold">{result.profileLabel}</span>. Browser APIs hide CPU models,
-              physical VRAM, and laptop TGP — confirm below or run the Local OS Agent.
+              <span className="text-amber-300 font-semibold">{result.profileLabel}</span>. Web browsers block CPU models, exact RAM &gt;8GB,
+              physical VRAM, and laptop TGP — confirm quickly below, import a 1-line OS scan, or use the Desktop App.
             </p>
           </div>
 
@@ -75,16 +217,80 @@ export const DeviceOverview: React.FC<DeviceOverviewProps> = ({
               {scanningMode === 'browser' ? 'Scanning Browser...' : 'Browser Hardware Scan'}
             </button>
 
-            <button
-              onClick={onRunLocalAgentScan}
-              disabled={scanningMode !== 'none'}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/45 font-bold text-xs transition cursor-pointer disabled:opacity-60"
+            {backendOnline ? (
+              <button
+                onClick={onRunLocalAgentScan}
+                disabled={scanningMode !== 'none'}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/45 font-bold text-xs transition cursor-pointer disabled:opacity-60"
+              >
+                <Server className={`h-4 w-4 ${scanningMode === 'agent' ? 'animate-pulse' : ''}`} />
+                {scanningMode === 'agent' ? 'Probing OS...' : 'Run Local OS Agent'}
+              </button>
+            ) : (
+              <button
+                onClick={() => setShowCliImport((v) => !v)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/45 font-bold text-xs transition cursor-pointer"
+              >
+                <Terminal className="h-4 w-4" />
+                {showCliImport ? 'Hide 1-Line OS Scan' : 'Import 1-Line OS Scan'}
+              </button>
+            )}
+
+            <a
+              href="https://github.com/Rootedrock/smartspec/releases"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 font-semibold text-xs transition"
             >
-              <Server className={`h-4 w-4 ${scanningMode === 'agent' ? 'animate-pulse' : ''}`} />
-              {scanningMode === 'agent' ? 'Probing OS...' : 'Run Local OS Agent'}
-            </button>
+              <Download className="h-4 w-4 text-sky-400" /> Desktop App (.exe / Linux)
+            </a>
           </div>
         </div>
+
+        {/* 1-Line Terminal / PowerShell Import Drawer for Public Web App Users */}
+        {showCliImport && (
+          <div className="mt-4 rounded-xl bg-slate-950/90 border border-amber-500/40 p-4 space-y-3 text-xs relative z-10">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="font-semibold text-amber-300">
+                Public Web Mode: Run a safe read-only 1-line command on your PC/Laptop & paste the JSON output below
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleCopyCmd('win')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 cursor-pointer"
+                >
+                  {copiedCmd === 'win' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <ClipboardCopy className="h-3.5 w-3.5" />}
+                  Copy Windows PowerShell Cmd
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCopyCmd('linux')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 cursor-pointer"
+                >
+                  {copiedCmd === 'linux' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <ClipboardCopy className="h-3.5 w-3.5" />}
+                  Copy Linux Node Cmd
+                </button>
+              </div>
+            </div>
+            <form onSubmit={handleImportSubmit} className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={importText}
+                onChange={(e) => setImportText(e.target.value)}
+                placeholder='Paste JSON output here e.g. {"cpuModel":"AMD Ryzen 5 3500U...","totalRamGb":8,...}'
+                className="flex-1 rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100 mono-telemetry text-[11px]"
+              />
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold cursor-pointer shrink-0"
+              >
+                Import Hardware JSON
+              </button>
+            </form>
+            {importError && <div className="text-rose-400">{importError}</div>}
+          </div>
+        )}
 
         <div className="mt-4 pt-3.5 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -128,12 +334,10 @@ export const DeviceOverview: React.FC<DeviceOverviewProps> = ({
       {/* Interactive Live Hardware Topology Blueprint */}
       <HardwareTopology system={system} result={result} onNavigate={onNavigate} />
 
-      {/* Section 11.G: Hardware Identification Validation Gate */}
+      {/* Section 11.G: Hardware Identification Validation Gate + Inline Quick Confirm */}
       <div
         className={`rounded-2xl p-5 border ${
-          validation.isReadyForHighConfidence
-            ? 'workbench-panel-emerald'
-            : 'workbench-panel-amber'
+          validation.isReadyForHighConfidence ? 'workbench-panel-emerald' : 'workbench-panel-amber'
         }`}
       >
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -153,7 +357,7 @@ export const DeviceOverview: React.FC<DeviceOverviewProps> = ({
               <p className="text-xs text-slate-300 mt-1">
                 {validation.isReadyForHighConfidence
                   ? 'Form factor, GPU variant, CPU tier, and memory are verified for high-confidence tuning.'
-                  : `${validation.issues.length} unconfirmed hardware field(s) — verify below to avoid desktop/laptop dataset mismatches.`}
+                  : 'Browser privacy hides exact CPU/RAM/VRAM — select your parts below in 5 seconds for accurate results:'}
               </p>
             </div>
           </div>
@@ -179,15 +383,108 @@ export const DeviceOverview: React.FC<DeviceOverviewProps> = ({
             >
               <Laptop className="h-3.5 w-3.5" /> Laptop
             </button>
-            {!validation.isReadyForHighConfidence && (
-              <button
-                onClick={() => onNavigate('hardware')}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
-              >
-                Edit Missing Specs →
-              </button>
-            )}
           </div>
+        </div>
+
+        {/* Inline 3-Dropdown Quick Confirm Bar for Web Users */}
+        <div className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <label className="block space-y-1">
+            <span className="text-slate-300 font-medium">Quick-Pick Processor (CPU)</span>
+            <select
+              value={system.cpu.benchmarkId ?? ''}
+              onChange={(e) => handleQuickCpu(e.target.value)}
+              className="w-full rounded-xl bg-slate-950/90 border border-slate-700 px-3 py-2 text-slate-100"
+            >
+              <option value="">
+                {system.cpu.model ? `Detected: ${system.cpu.model}` : '-- Select Your CPU Model --'}
+              </option>
+              <optgroup label="Laptop CPUs">
+                {LAPTOP_CPUS.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.cores}C/{c.threads}T)
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Desktop CPUs">
+                {DESKTOP_CPUS.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.cores}C/{c.threads}T)
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+          </label>
+
+          <label className="block space-y-1">
+            <span className="text-slate-300 font-medium">Quick-Pick Graphics (GPU)</span>
+            <select
+              value={system.gpu.benchmarkId ?? ''}
+              onChange={(e) => handleQuickGpu(e.target.value)}
+              className="w-full rounded-xl bg-slate-950/90 border border-slate-700 px-3 py-2 text-slate-100"
+            >
+              <option value="">
+                {system.gpu.model ? `Detected: ${system.gpu.model}` : '-- Select Your GPU Model --'}
+              </option>
+              <optgroup label={isLaptop ? 'Laptop Dedicated GPUs' : 'Desktop GPUs'}>
+                {(isLaptop ? LAPTOP_GPUS : DESKTOP_GPUS).map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name} ({g.vramGb}GB)
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Integrated Graphics (iGPU)">
+                {INTEGRATED_GPUS.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label={isLaptop ? 'Desktop GPUs' : 'Laptop Dedicated GPUs'}>
+                {(isLaptop ? DESKTOP_GPUS : LAPTOP_GPUS).map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name} ({g.vramGb}GB)
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+          </label>
+
+          <label className="block space-y-1">
+            <span className="text-slate-300 font-medium">
+              Confirm Installed RAM {system.ram.browserCapped ? '(Browser Capped at 8GB)' : ''}
+            </span>
+            <div className="flex gap-2">
+              <select
+                value={system.ram.totalGb ?? ''}
+                onChange={(e) =>
+                  onChangeSystem((p) => ({
+                    ...p,
+                    ram: {
+                      ...p.ram,
+                      totalGb: e.target.value ? Number(e.target.value) : null,
+                      browserCapped: false,
+                    },
+                    provenance: { ...p.provenance, ram: 'manual' },
+                  }))
+                }
+                className="flex-1 rounded-xl bg-slate-950/90 border border-slate-700 px-3 py-2 text-slate-100"
+              >
+                <option value="">Unknown RAM</option>
+                {[4, 8, 12, 16, 24, 32, 48, 64, 128].map((gb) => (
+                  <option key={gb} value={gb}>
+                    {gb} GB RAM
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => onNavigate('hardware')}
+                className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold cursor-pointer shrink-0"
+              >
+                All Specs →
+              </button>
+            </div>
+          </label>
         </div>
 
         {validation.issues.length > 0 && (
@@ -253,11 +550,11 @@ export const DeviceOverview: React.FC<DeviceOverviewProps> = ({
           className="workbench-panel rounded-2xl p-5 cursor-pointer hover:border-sky-500/50 transition"
         >
           <div className="mono-telemetry text-[11px] text-sky-400 uppercase tracking-wider">
-            Tuning & What-If Simulator
+            Tuning, What-If & Purchase Guide
           </div>
           <div className="mt-2 text-2xl font-bold text-white">{result.profileLabel}</div>
           <div className="mt-1 text-xs text-slate-400">
-            Open {selectedApp.kind === 'game' ? '12 game settings' : '8 studio settings'}, TGP simulator & exportable action sheet →
+            Open {selectedApp.kind === 'game' ? '12 game settings' : '8 studio settings'}, TGP simulator & CPU/RAM/GPU buyer guide →
           </div>
         </div>
       </div>

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { APP_CATEGORIES, APPLICATIONS, createCustomApplication } from '../src/data/applications';
 import { matchCpuBenchmark, matchGpuBenchmark } from '../src/data/benchmarks';
-import { createSampleProfile } from '../src/engine/hardwareDetect';
+import { cleanRendererModel, createSampleProfile, parseImportedHardwareJson } from '../src/engine/hardwareDetect';
 import { computeEffectiveHardware } from '../src/engine/hardwareScoring';
 import { runOptimizationAnalysis } from '../src/engine/recommendationEngine';
 import { validateHardwareProfile } from '../src/engine/validation';
@@ -134,4 +134,31 @@ test('Purchase guide recommends separate Desktop vs Laptop CPU, RAM, and GPU tie
   assert.ok(lapRes.purchaseGuide.tiers[1].ram.includes('SO-DIMM'));
   assert.ok(lapRes.purchaseGuide.tiers[1].graphics.includes('Laptop GPU'));
   assert.ok(deskRes.purchaseGuide.tiers[1].graphics.includes('Desktop'));
+});
+
+test('WebGL ANGLE cleaner preserves (TM)/(R) GPU models and JSON importer populates real hardware', () => {
+  const cleanedAmd = cleanRendererModel('ANGLE (AMD, AMD Radeon(TM) Vega 8 Graphics (0x000015D8), OpenGL 4.6)');
+  assert.equal(cleanedAmd, 'AMD Radeon Vega 8 Graphics');
+  assert.equal(matchGpuBenchmark(cleanedAmd, 'integrated')?.id, 'igpu-amd-vega-8');
+
+  const cleanedIntel = cleanRendererModel('ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)');
+  assert.equal(cleanedIntel, 'Intel Iris Xe Graphics');
+  assert.equal(matchGpuBenchmark(cleanedIntel, 'integrated')?.id, 'igpu-intel-iris-xe');
+
+  const base = createSampleProfile('gaming-laptop');
+  const imported = parseImportedHardwareJson(
+    JSON.stringify({
+      hostname: 'workstation',
+      cpuModel: 'AMD Ryzen 5 3500U with Radeon Vega Mobile Gfx',
+      totalRamGb: 16,
+      gpuModel: 'AMD Radeon Vega 8 Graphics',
+      batteryPercent: 75,
+    }),
+    base
+  );
+  assert.equal(imported.deviceCategory, 'laptop');
+  assert.equal(imported.ram.totalGb, 16);
+  assert.equal(imported.ram.browserCapped, false);
+  assert.equal(imported.cpu.benchmarkId, 'lcpu-ryzen-5-3500u');
+  assert.equal(imported.gpu.benchmarkId, 'igpu-amd-vega-8');
 });

@@ -998,22 +998,29 @@ export function matchGpuBenchmark(
         : 'desktop_dedicated');
 
   if (effectiveClass === 'integrated') {
+    const stopwords = new Set(['intel', 'amd', 'nvidia', 'apple', 'radeon', 'geforce', 'graphics', 'integrated', 'core', 'ultra']);
     for (const igpu of INTEGRATED_GPUS) {
-      const tokens = igpu.name.toLowerCase().replace(/[()]/g, '').split(/\s+/);
+      const tokens = igpu.name
+        .toLowerCase()
+        .replace(/[()]/g, '')
+        .split(/\s+/)
+        .filter((t) => t.length > 2 && !stopwords.has(t));
       if (
         (normalized.includes('780m') && igpu.id === 'igpu-radeon-780m') ||
         (normalized.includes('iris') && igpu.id === 'igpu-intel-iris-xe') ||
         (normalized.includes('uhd') && igpu.id === 'igpu-intel-uhd') ||
-        (normalized.includes('vega') && igpu.id === 'igpu-amd-vega-8') ||
-        (normalized.includes('picasso') && igpu.id === 'igpu-amd-vega-8') ||
-        (normalized.includes('raven') && igpu.id === 'igpu-amd-vega-8') ||
-        (normalized.includes('radeon graphics') && igpu.id === 'igpu-amd-vega-8') ||
+        ((normalized.includes('vega') || normalized.includes('picasso') || normalized.includes('raven')) &&
+          igpu.id === 'igpu-amd-vega-8') ||
         (normalized.includes('apple') && igpu.id === 'igpu-apple-m3') ||
         (normalized.includes('arc') && igpu.id === 'igpu-intel-arc-igpu') ||
-        tokens.filter((t) => t.length > 3 && normalized.includes(t)).length >= 2
+        (tokens.length > 0 && tokens.filter((t) => normalized.includes(t)).length >= 2)
       ) {
         return { id: igpu.id, name: igpu.name, kind: 'integrated', exactMatch: true, integrated: igpu };
       }
+    }
+    if (normalized.includes('radeon graphics')) {
+      const fallbackAmd = INTEGRATED_GPUS.find((g) => g.id === 'igpu-amd-vega-8')!;
+      return { id: fallbackAmd.id, name: fallbackAmd.name, kind: 'integrated', exactMatch: true, integrated: fallbackAmd };
     }
     return null;
   }

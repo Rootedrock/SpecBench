@@ -19,7 +19,7 @@ import { OptimizationHistory } from './components/OptimizationHistory';
 import { PerformancePredictions } from './components/PerformancePredictions';
 import { RecommendedSettings } from './components/RecommendedSettings';
 import { APPLICATIONS, createCustomApplication } from './data/applications';
-import { createSampleProfile, detectBrowserHardware } from './engine/hardwareDetect';
+import { createSampleProfile, detectBrowserHardware, parseImportedHardwareJson } from './engine/hardwareDetect';
 import { normalizeProfileForDevice, runOptimizationAnalysis } from './engine/recommendationEngine';
 import type {
   AppCategory,
@@ -110,6 +110,20 @@ export function App() {
       ]);
     } finally {
       setScanningMode('none');
+    }
+  };
+
+  const handleImportHardwareJson = (rawJson: string): boolean => {
+    try {
+      const updated = parseImportedHardwareJson(rawJson, system);
+      setSystem(updated);
+      if (updated.deviceCategory) {
+        setProfileId((prev) => normalizeProfileForDevice(prev, updated.deviceCategory!));
+      }
+      setAgentNotes(['Imported local hardware report JSON directly into SmartSpec Web Workbench.']);
+      return true;
+    } catch {
+      return false;
     }
   };
 
@@ -217,8 +231,11 @@ export function App() {
             result={optimizationResult}
             scanningMode={scanningMode}
             agentNotes={agentNotes}
+            backendOnline={backendOnline}
             onRunBrowserScan={handleRunBrowserScan}
             onRunLocalAgentScan={handleRunLocalAgentScan}
+            onImportHardwareJson={handleImportHardwareJson}
+            onChangeSystem={setSystem}
             onLoadPreset={handleLoadPreset}
             onSetDeviceCategory={handleSetDeviceCategory}
             onNavigate={setActiveSection}
