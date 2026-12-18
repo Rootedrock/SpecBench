@@ -80,14 +80,36 @@ export function validateHardwareProfile(system: SystemProfile): HardwareValidati
     });
   }
 
-  if (system.gpu.vramGb === null && system.gpu.gpuClass !== 'integrated') {
+  const vramCapacity = system.gpu.dedicatedVramGb ?? system.gpu.vramGb;
+  if (vramCapacity === null && system.gpu.gpuClass !== 'integrated') {
     missingFields.push('GPU VRAM Capacity');
     issues.push({
       id: 'missing-vram',
       severity: 'warning',
       field: 'gpu.vramGb',
-      title: 'GPU VRAM Capacity Unknown',
-      message: 'WebGL does not expose physical VRAM size. Confirm VRAM (e.g., 6 GB, 8 GB, 12 GB) for accurate texture & AI model recommendations.',
+      title: 'Dedicated GPU VRAM Unknown',
+      message: 'WebGL does not expose physical VRAM size. Confirm dedicated VRAM (e.g., 6 GB, 8 GB, 12 GB) for accurate texture & AI model recommendations.',
+    });
+  } else if (system.gpu.gpuClass === 'integrated') {
+    const sysRam = system.ram.totalGb;
+    issues.push({
+      id: 'igpu-shared-memory',
+      severity: sysRam !== null && sysRam <= 8 ? 'warning' : 'info',
+      field: 'gpu.sharedGpuMemoryGb',
+      title: 'Integrated GPU Uses Shared System RAM (0 GB Dedicated VRAM)',
+      message:
+        'Integrated graphics have 0 GB dedicated physical VRAM and share system DDR memory with the CPU. Dual-channel RAM and ≥16 GB total RAM strongly affect iGPU frame stability.',
+    });
+  }
+
+  if (system.display.refreshRateEstimated || system.display.refreshRateHz === null) {
+    issues.push({
+      id: 'refresh-rate-estimated',
+      severity: 'info',
+      field: 'display.refreshRateHz',
+      title: system.display.refreshRateEstimated ? 'Estimated Display Refresh Rate' : 'Display Refresh Rate Unknown',
+      message:
+        'Browser requestAnimationFrame timing only estimates refresh rate and can be capped by OS/browser power settings. Confirm your monitor Hz manually.',
     });
   }
 

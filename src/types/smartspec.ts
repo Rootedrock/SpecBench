@@ -4,6 +4,28 @@ export type GpuClass = 'desktop_dedicated' | 'laptop_dedicated' | 'integrated';
 
 export type DetectionSource = 'browser' | 'local_agent' | 'manual' | 'unknown';
 
+export type IdentificationState = 'verified' | 'matched' | 'estimated' | 'unknown';
+
+export interface IdentificationStates {
+  deviceCategory: IdentificationState;
+  cpu: IdentificationState;
+  gpu: IdentificationState;
+  vram: IdentificationState;
+  ram: IdentificationState;
+  displayRefresh: IdentificationState;
+}
+
+export interface DetectedGpuCandidate {
+  index: number;
+  model: string;
+  manufacturer: string | null;
+  gpuClass: GpuClass | null;
+  dedicatedVramGb: number | null;
+  temperatureC: number | null;
+  powerLimitWatts: number | null;
+  source: DetectionSource;
+}
+
 export type OptimizationProfileId =
   // Desktop profiles (aligned with Section 5 & 11.F)
   | 'max_fps'
@@ -36,11 +58,6 @@ export type WorkloadKind = 'game' | 'pro';
 
 export type ConfidenceLevel = 'High' | 'Medium' | 'Low';
 
-export type PredictionSource =
-  | 'Benchmark Dataset (Matched Hardware)'
-  | 'Scaled Hardware Model (Interpolated)'
-  | 'Heuristic Estimate (Incomplete Specs)';
-
 export interface FieldProvenance {
   cpu: DetectionSource;
   gpu: DetectionSource;
@@ -66,7 +83,10 @@ export interface GpuSpecs {
   manufacturer: string | null;
   model: string | null;
   gpuClass: GpuClass | null;
-  vramGb: number | null;
+  vramGb: number | null; // Effective dedicated VRAM (null or 0 for iGPUs; never fabricated from shared RAM)
+  dedicatedVramGb?: number | null;
+  sharedGpuMemoryGb?: number | null;
+  gpuMemoryBudgetGb?: number | null;
   graphicsApis: string[];
   rawRendererString: string | null;
   benchmarkId: string | null;
@@ -147,7 +167,47 @@ export interface SystemProfile {
   desktop: DesktopSpecificSpecs;
   laptop: LaptopSpecificSpecs;
   provenance: FieldProvenance;
+  identificationStates?: IdentificationStates;
+  detectedGpus?: DetectedGpuCandidate[];
   lastScannedAt: string;
+}
+
+// --- Dataset 2 & 3: Traceable Real-World Benchmark Observations ---
+
+export type ResolutionTier = '720p' | '1080p' | '1440p' | '4k';
+
+export interface GameBenchmarkObservation {
+  id: string;
+  gameId: string;
+  gameName: string;
+  cpuId: string;
+  gpuId: string;
+  gpuClass: GpuClass;
+  laptopTgpWatts?: number;
+  resolution: ResolutionTier;
+  preset: string;
+  upscaling: string;
+  rayTracing: string;
+  averageFps: number;
+  onePercentLowFps: number;
+  testConfig: {
+    cpuModel: string;
+    gpuModel: string;
+    ramConfig: string;
+  };
+  sourceName: string;
+  sourceUrl: string;
+  benchmarkDate: string;
+  gameVersion: string;
+  driverVersion: string;
+  isValidationHoldout: boolean;
+}
+
+export interface BenchmarkSourceMeta {
+  sourceName: string;
+  sourceUrl: string;
+  verifiedDate: string;
+  notes?: string;
 }
 
 // --- Separate Benchmark Datasets (Section 11.C & 11.H) ---
@@ -281,6 +341,24 @@ export interface ApplicationEntry {
   // Reference FPS at 1080p High for RTX 3060 Desktop (gpuScore=100, cpuSingle=100)
   baselineFps1080pHigh?: number;
   engineFpsCap?: number;
+  // Game-specific resolution scaling & upscaling compatibility (Fixes #1, #8, #11)
+  resolutionScaling?: Partial<Record<ResolutionTier, number>>;
+  upscalerCompatibility?: {
+    dlssVersion?: string | null;
+    fsrVersion?: string | null;
+    xessVersion?: string | null;
+    frameGenSupported?: boolean;
+    reflexSupported?: boolean;
+    typicalUpscaleGain?: number; // e.g. 1.24 vs 1.38 at Quality
+  };
+  gameSpecificTuning?: Record<
+    string,
+    {
+      label?: string;
+      recommended?: string;
+      explanation?: string;
+    }
+  >;
   benchmarkSourceNote: string;
 }
 
@@ -347,6 +425,18 @@ export interface SettingsComparisonRow {
   maxQuality: string;
 }
 
+export type PredictionSource =
+  | 'Benchmark Dataset (Matched Measurement)'
+  | 'Benchmark Dataset (Matched Hardware)'
+  | 'Scaled Hardware Model (Interpolated)'
+  | 'Heuristic Estimate (Incomplete Specs)';
+
+export interface AssumedFieldInfo {
+  field: string;
+  assumedValue: string;
+  reason: string;
+}
+
 export interface PerformancePrediction {
   workloadKind: WorkloadKind;
   // Games
@@ -363,11 +453,14 @@ export interface PerformancePrediction {
   expectedCpuUtilization: number; // %
   estimatedRamUsageGb: number;
   estimatedVramRequiredGb: number;
+  sharedMemoryNote?: string;
   compatibilityStatus: 'Optimal' | 'Playable / Capable' | 'Playable with Compromises' | 'Below Minimum';
   compatibilityLimitations: string[];
   source: PredictionSource;
   confidenceLevel: ConfidenceLevel;
   confidenceReasons: string[];
+  assumedFields?: AssumedFieldInfo[];
+  matchedObservation?: GameBenchmarkObservation;
   disclaimer: string;
 }
 
@@ -407,6 +500,7 @@ export interface OptimizationResult {
   profileLabel: string;
   deviceCategoryUsed: DeviceCategory;
   gpuClassUsed: GpuClass;
+  identificationStates?: IdentificationStates;
   validation: HardwareValidationResult;
   bottleneck: BottleneckDetail;
   gameSettings?: SettingRecommendation[];

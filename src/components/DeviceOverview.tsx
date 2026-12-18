@@ -127,6 +127,7 @@ export const DeviceOverview: React.FC<DeviceOverviewProps> = ({
           model: d.name,
           gpuClass: 'desktop_dedicated',
           vramGb: d.vramGb,
+          dedicatedVramGb: d.vramGb,
           benchmarkId: d.id,
           supportsDlss: d.supportsDlss,
           supportsFsr: d.supportsFsr,
@@ -149,6 +150,7 @@ export const DeviceOverview: React.FC<DeviceOverviewProps> = ({
           model: l.name,
           gpuClass: 'laptop_dedicated',
           vramGb: l.vramGb,
+          dedicatedVramGb: l.vramGb,
           benchmarkId: l.id,
           supportsDlss: l.supportsDlss,
           supportsFsr: l.supportsFsr,
@@ -170,7 +172,8 @@ export const DeviceOverview: React.FC<DeviceOverviewProps> = ({
           manufacturer: ig.vendor,
           model: ig.name,
           gpuClass: 'integrated',
-          vramGb: 2,
+          vramGb: 0,
+          dedicatedVramGb: 0,
           benchmarkId: ig.id,
           supportsDlss: false,
           supportsFsr: ig.supportsFsr,
@@ -359,6 +362,33 @@ export const DeviceOverview: React.FC<DeviceOverviewProps> = ({
                   ? 'Form factor, GPU variant, CPU tier, and memory are verified for high-confidence tuning.'
                   : 'Browser privacy hides exact CPU/RAM/VRAM — select your parts below in 5 seconds for accurate results:'}
               </p>
+              {result.identificationStates && (
+                <div className="flex flex-wrap gap-1.5 mt-2 text-[10px] mono-telemetry">
+                  {([
+                    ['Device', result.identificationStates.deviceCategory],
+                    ['CPU', result.identificationStates.cpu],
+                    ['GPU', result.identificationStates.gpu],
+                    ['VRAM', result.identificationStates.vram],
+                    ['RAM', result.identificationStates.ram],
+                    ['Hz', result.identificationStates.displayRefresh],
+                  ] as const).map(([label, state]) => (
+                    <span
+                      key={label}
+                      className={`px-2 py-0.5 rounded border uppercase ${
+                        state === 'verified'
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                          : state === 'matched'
+                            ? 'bg-sky-500/15 text-sky-300 border-sky-500/40'
+                            : state === 'estimated'
+                              ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                              : 'bg-slate-900 text-slate-400 border-slate-700'
+                      }`}
+                    >
+                      {label}: {state}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 

@@ -85,21 +85,41 @@ export function normalizeProfileForDevice(
 
 function getUpscalerLabel(system: SystemProfile, app: ApplicationEntry, tier: 'performance' | 'balanced' | 'quality'): string {
   const w = app.workloadWeights;
+  const uc = app.upscalerCompatibility;
+  const matchedGpu = matchGpuBenchmark(system.gpu.model, system.gpu.gpuClass);
+  const gpuSupportsFrameGen =
+    matchedGpu?.desktop?.supportsFrameGen ?? matchedGpu?.laptop?.supportsFrameGen ?? false;
+
   if (!w.supportsDlss && !w.supportsFsr && !w.supportsXess) {
-    return 'Not Supported by App (Native)';
+    if (system.gpu.supportsDlss || system.gpu.supportsFsr || system.gpu.supportsXess) {
+      return 'Hardware Supports Upscaling, Game Uses Native Rendering';
+    }
+    return 'Not Supported by Game (Native)';
   }
   if (system.gpu.supportsDlss && w.supportsDlss) {
-    if (tier === 'performance') return 'NVIDIA DLSS Performance / Balanced';
-    if (tier === 'balanced') return 'NVIDIA DLSS Quality';
-    return 'NVIDIA DLAA / DLSS Quality';
+    const ver = uc?.dlssVersion ?? 'DLSS 2/3';
+    const reflex = uc?.reflexSupported ? ' + Reflex' : '';
+    const fg =
+      uc?.frameGenSupported &&
+      gpuSupportsFrameGen &&
+      app.category !== 'Competitive Games' &&
+      app.category !== 'FPS & Tactical Shooters' &&
+      tier !== 'performance'
+        ? ' + Frame Gen'
+        : '';
+    if (tier === 'performance') return `NVIDIA ${ver} Performance${reflex}`;
+    if (tier === 'balanced') return `NVIDIA ${ver} Quality${reflex}${fg}`;
+    return `NVIDIA DLAA / ${ver} Quality${fg}`;
   }
   if (system.gpu.supportsXess && w.supportsXess && system.gpu.manufacturer === 'Intel') {
-    return tier === 'performance' ? 'Intel XeSS Balanced' : 'Intel XeSS Quality';
+    const ver = uc?.xessVersion ?? 'XeSS';
+    return `Intel ${ver} ${tier === 'performance' ? 'Balanced' : 'Quality'}`;
   }
   if (w.supportsFsr) {
-    if (tier === 'performance') return 'AMD FSR 2/3 Performance';
-    if (tier === 'balanced') return 'AMD FSR 2/3 Quality';
-    return 'Off (Native) or FSR Native AA';
+    const ver = uc?.fsrVersion ?? 'FSR 2/3';
+    if (tier === 'performance') return `AMD ${ver} Performance`;
+    if (tier === 'balanced') return `AMD ${ver} Quality`;
+    return `Off (Native) or ${ver} Native AA`;
   }
   return 'Native Resolution (No Upscaler)';
 }
@@ -337,6 +357,22 @@ function buildGameSettings(
     },
   ];
 
+  // Apply game-specific optimization overrides when available (Fix #10)
+  const tuned = app.gameSpecificTuning;
+  if (tuned) {
+    for (const s of settings) {
+      const override = tuned[s.key];
+      if (override) {
+        if (override.label) s.label = override.label;
+        if (override.recommended && hw.gpuClass !== 'integrated' && profileId !== 'battery_saver_mode' && tier !== 'quality') {
+          s.value = override.recommended;
+        }
+        if (override.explanation) s.explanation = override.explanation;
+      }
+    }
+  }
+
+  const finalShadow = settings.find((s) => s.key === 'shadows')?.value ?? recShadow;
   const comparison: SettingsComparisonRow[] = [
     {
       settingLabel: 'Overall Preset',
@@ -369,7 +405,7 @@ function buildGameSettings(
     {
       settingLabel: 'Shadows',
       currentOrBaseline: 'High',
-      recommended: recShadow,
+      recommended: finalShadow,
       maxFps: 'Low',
       maxQuality: 'Ultra',
     },
@@ -857,6 +893,7 @@ export function runOptimizationAnalysis(
     profileLabel,
     deviceCategoryUsed: hw.deviceCategory,
     gpuClassUsed: hw.gpuClass,
+    identificationStates: hw.identificationStates,
     validation,
     bottleneck,
     gameSettings: app.kind === 'game' ? built.settings : undefined,

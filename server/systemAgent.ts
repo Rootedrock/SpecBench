@@ -3,9 +3,40 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import { promisify } from 'node:util';
 import { matchCpuBenchmark, matchGpuBenchmark } from '../src/data/benchmarks.js';
-import type { DeviceCategory, GpuClass, SystemProfile } from '../src/types/smartspec.js';
+import type { DetectedGpuCandidate, DeviceCategory, GpuClass, IdentificationStates, SystemProfile } from '../src/types/smartspec.js';
 
 const execFileAsync = promisify(execFile);
+
+function inferGpuManufacturer(model: string): string | null {
+  if (/nvidia|geforce|quadro|rtx|gtx/i.test(model)) return 'NVIDIA';
+  if (/amd|ati|radeon/i.test(model)) return 'AMD';
+  if (/intel|iris|uhd|arc\b/i.test(model)) return 'Intel';
+  if (/apple/i.test(model)) return 'Apple';
+  return null;
+}
+
+function classifyGpuClass(model: string, deviceCategory: DeviceCategory | null): GpuClass | null {
+  const lower = model.toLowerCase();
+  if (
+    lower.includes('iris') ||
+    lower.includes('uhd') ||
+    lower.includes('vega') ||
+    lower.includes('780m') ||
+    lower.includes('760m') ||
+    lower.includes('680m') ||
+    lower.includes('radeon graphics') ||
+    lower.includes('apple')
+  ) {
+    return 'integrated';
+  }
+  if (deviceCategory === 'laptop' || lower.includes('laptop') || lower.includes('mobile') || lower.includes('max-q')) {
+    return 'laptop_dedicated';
+  }
+  if (deviceCategory === 'desktop') {
+    return 'desktop_dedicated';
+  }
+  return null;
+}
 
 async function safeExec(cmd: string, args: string[], timeoutMs = 2500): Promise<string | null> {
   try {
@@ -59,6 +90,7 @@ export async function collectLocalSystemSpecs(): Promise<{
   let gpuTempC: number | null = null;
   let gpuTgpWatts: number | null = null;
   let cpuTempC: number | null = null;
+  const detectedGpus: DetectedGpuCandidate[] = [];
 
   let batteryPercent: number | null = null;
   let acAdapterConnected: boolean | null = null;
@@ -144,41 +176,53 @@ export async function collectLocalSystemSpecs(): Promise<{
       // ignore
     }
 
-    // NVIDIA SMI if present
+    // Collect ALL NVIDIA GPUs via nvidia-smi + ALL display controllers via lspci (Fix #13 multi-GPU)
     const nvidiaOut = await safeExec('nvidia-smi', [
       '--query-gpu=name,memory.total,temperature.gpu,power.limit',
       '--format=csv,noheader,nounits',
     ]);
     if (nvidiaOut) {
-      const [name, memMb, temp, powerLimit] = nvidiaOut.split('\n')[0].split(',').map((s) => s.trim());
-      if (name) {
-        gpuModel = name;
-        gpuManufacturer = 'NVIDIA';
+      const nvidiaLines = nvidiaOut.split('\n').filter((l) => l.trim());
+      for (const line of nvidiaLines) {
+        const [name, memMb, temp, powerLimit] = line.split(',').map((s) => s.trim());
+        if (!name) continue;
+        const vramGb = memMb && !Number.isNaN(Number(memMb)) ? Math.round(Number(memMb) / 1024) : null;
+        const tempC = temp && !Number.isNaN(Number(temp)) ? Math.round(Number(temp)) : null;
+        const pwrW = powerLimit && !Number.isNaN(Number(powerLimit)) ? Math.round(Number(powerLimit)) : null;
+        detectedGpus.push({
+          index: detectedGpus.length,
+          model: name,
+          manufacturer: 'NVIDIA',
+          gpuClass: deviceCategory === 'laptop' ? 'laptop_dedicated' : deviceCategory === 'desktop' ? 'desktop_dedicated' : null,
+          dedicatedVramGb: vramGb,
+          temperatureC: tempC,
+          powerLimitWatts: pwrW,
+          source: 'local_agent',
+        });
       }
-      if (memMb && !Number.isNaN(Number(memMb))) {
-        gpuVramGb = Math.round(Number(memMb) / 1024);
-      }
-      if (temp && !Number.isNaN(Number(temp))) {
-        gpuTempC = Math.round(Number(temp));
-      }
-      if (powerLimit && !Number.isNaN(Number(powerLimit))) {
-        gpuTgpWatts = Math.round(Number(powerLimit));
-      }
-    } else {
-      // Fallback to lspci VGA controller
-      const lspciOut = await safeExec('lspci', []);
-      if (lspciOut) {
-        const vgaLines = lspciOut
-          .split('\n')
-          .filter((l) => /VGA compatible controller|3D controller|Display controller/i.test(l));
-        const discrete = vgaLines.find((l) => /NVIDIA|AMD\/ATI.*Radeon RX/i.test(l)) || vgaLines[0];
-        if (discrete) {
-          const parsed = discrete.split(':').slice(2).join(':').trim();
-          gpuModel = parsed || discrete;
-          if (/nvidia/i.test(gpuModel)) gpuManufacturer = 'NVIDIA';
-          else if (/amd|ati|radeon/i.test(gpuModel)) gpuManufacturer = 'AMD';
-          else if (/intel/i.test(gpuModel)) gpuManufacturer = 'Intel';
-        }
+    }
+
+    const lspciOut = await safeExec('lspci', []);
+    if (lspciOut) {
+      const vgaLines = lspciOut
+        .split('\n')
+        .filter((l) => /VGA compatible controller|3D controller|Display controller/i.test(l));
+      for (const line of vgaLines) {
+        const parsed = line.split(':').slice(2).join(':').trim() || line;
+        const mfg = inferGpuManufacturer(parsed);
+        const alreadyHaveNvidia = mfg === 'NVIDIA' && detectedGpus.some((g) => g.manufacturer === 'NVIDIA');
+        if (alreadyHaveNvidia) continue;
+        const cls = classifyGpuClass(parsed, deviceCategory);
+        detectedGpus.push({
+          index: detectedGpus.length,
+          model: parsed,
+          manufacturer: mfg,
+          gpuClass: cls,
+          dedicatedVramGb: cls === 'integrated' ? 0 : null,
+          temperatureC: null,
+          powerLimitWatts: null,
+          source: 'local_agent',
+        });
       }
     }
 
@@ -203,13 +247,31 @@ export async function collectLocalSystemSpecs(): Promise<{
     const psCmd = await safeExec('powershell', [
       '-NoProfile',
       '-Command',
-      'Get-CimInstance Win32_VideoController | Select-Object -First 1 Name,AdapterRAM | ConvertTo-Json',
+      'Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM | ConvertTo-Json',
     ]);
     if (psCmd) {
       try {
-        const parsed = JSON.parse(psCmd);
-        if (parsed.Name) gpuModel = parsed.Name;
-        if (parsed.AdapterRAM) gpuVramGb = Math.round(Number(parsed.AdapterRAM) / 1024 ** 3);
+        const raw = JSON.parse(psCmd);
+        const list = Array.isArray(raw) ? raw : [raw];
+        for (const item of list) {
+          if (!item?.Name) continue;
+          const mfg = inferGpuManufacturer(String(item.Name));
+          const cls = classifyGpuClass(String(item.Name), deviceCategory);
+          const adapterRamGb =
+            item.AdapterRAM && !Number.isNaN(Number(item.AdapterRAM)) && Number(item.AdapterRAM) > 0
+              ? Math.round(Number(item.AdapterRAM) / 1024 ** 3)
+              : null;
+          detectedGpus.push({
+            index: detectedGpus.length,
+            model: String(item.Name),
+            manufacturer: mfg,
+            gpuClass: cls,
+            dedicatedVramGb: cls === 'integrated' ? 0 : adapterRamGb,
+            temperatureC: null,
+            powerLimitWatts: null,
+            source: 'local_agent',
+          });
+        }
       } catch {
         // ignore
       }
@@ -221,24 +283,73 @@ export async function collectLocalSystemSpecs(): Promise<{
       deviceModel = model;
       deviceCategory = /Book/i.test(model) ? 'laptop' : 'desktop';
     }
-  }
-
-  let gpuClass: GpuClass | null = null;
-  if (gpuModel) {
-    const lower = gpuModel.toLowerCase();
-    if (lower.includes('iris') || lower.includes('uhd') || lower.includes('vega') || lower.includes('780m') || lower.includes('apple')) {
-      gpuClass = 'integrated';
-    } else if (deviceCategory === 'laptop' || lower.includes('laptop') || lower.includes('mobile')) {
-      gpuClass = 'laptop_dedicated';
-    } else if (deviceCategory === 'desktop') {
-      gpuClass = 'desktop_dedicated';
+    const spOut = await safeExec('system_profiler', ['SPDisplaysDataType', '-json']);
+    if (spOut) {
+      try {
+        const spJson = JSON.parse(spOut);
+        const displays = Array.isArray(spJson?.SPDisplaysDataType) ? spJson.SPDisplaysDataType : [];
+        for (const d of displays) {
+          const name = d?.sppci_model;
+          if (!name) continue;
+          const cls = classifyGpuClass(String(name), deviceCategory);
+          detectedGpus.push({
+            index: detectedGpus.length,
+            model: String(name),
+            manufacturer: inferGpuManufacturer(String(name)) ?? 'Apple',
+            gpuClass: cls,
+            dedicatedVramGb: cls === 'integrated' ? 0 : null,
+            temperatureC: null,
+            powerLimitWatts: null,
+            source: 'local_agent',
+          });
+        }
+      } catch {
+        // ignore
+      }
     }
   }
 
+  // Prefer discrete dedicated GPU over integrated GPU when multiple GPUs are present
+  const primaryCandidate =
+    detectedGpus.find((g) => g.gpuClass === 'desktop_dedicated' || g.gpuClass === 'laptop_dedicated') ??
+    detectedGpus.find((g) => g.manufacturer === 'NVIDIA') ??
+    detectedGpus[0];
+
+  if (primaryCandidate) {
+    gpuModel = primaryCandidate.model;
+    gpuManufacturer = primaryCandidate.manufacturer;
+    gpuVramGb = primaryCandidate.dedicatedVramGb;
+    gpuTempC = primaryCandidate.temperatureC;
+    gpuTgpWatts = primaryCandidate.powerLimitWatts;
+  }
+
+  const gpuClass: GpuClass | null = primaryCandidate?.gpuClass ?? (gpuModel ? classifyGpuClass(gpuModel, deviceCategory) : null);
+
   const matchedGpu = matchGpuBenchmark(gpuModel, gpuClass);
   const matchedCpu = matchCpuBenchmark(cpuModel, deviceCategory);
+  const resolvedGpuClass = matchedGpu?.kind ?? gpuClass;
+  const isIntegrated = resolvedGpuClass === 'integrated';
+  const dedicatedVramGb = isIntegrated
+    ? 0
+    : (gpuVramGb ?? matchedGpu?.desktop?.vramGb ?? matchedGpu?.laptop?.vramGb ?? null);
+  const sharedGpuMemoryGb = Number((totalRamGb * 0.5).toFixed(1));
+  const gpuMemoryBudgetGb = isIntegrated ? sharedGpuMemoryGb : dedicatedVramGb;
+
+  const identificationStates: IdentificationStates = {
+    deviceCategory: deviceCategory ? 'verified' : 'unknown',
+    cpu: cpuModel ? (matchedCpu ? 'matched' : 'verified') : 'unknown',
+    gpu: gpuModel ? (matchedGpu ? 'matched' : 'verified') : 'unknown',
+    vram: isIntegrated ? 'estimated' : gpuVramGb !== null ? 'verified' : matchedGpu ? 'matched' : 'unknown',
+    ram: 'verified',
+    displayRefresh: 'unknown',
+  };
 
   agentNotes.push(`Local System Agent scanned ${osName} (${os.arch()}) on host "${os.hostname()}".`);
+  if (detectedGpus.length > 1) {
+    agentNotes.push(
+      `Detected ${detectedGpus.length} GPUs (${detectedGpus.map((g) => g.model).join(' + ')}). Selected "${gpuModel}" as primary target — switch GPUs anytime in Hardware Specs.`
+    );
+  }
   if (!gpuModel) agentNotes.push('No discrete/OpenGL GPU string exposed via OS CLI; confirm GPU manually if needed.');
   if (deviceCategory === null) agentNotes.push('Chassis type could not be verified automatically; confirm Desktop PC vs Laptop.');
 
@@ -264,8 +375,11 @@ export async function collectLocalSystemSpecs(): Promise<{
     gpu: {
       manufacturer: gpuManufacturer,
       model: gpuModel,
-      gpuClass: matchedGpu?.kind ?? gpuClass,
-      vramGb: gpuVramGb ?? matchedGpu?.desktop?.vramGb ?? matchedGpu?.laptop?.vramGb ?? null,
+      gpuClass: resolvedGpuClass,
+      vramGb: dedicatedVramGb,
+      dedicatedVramGb,
+      sharedGpuMemoryGb,
+      gpuMemoryBudgetGb,
       graphicsApis: platform === 'linux' ? ['Vulkan', 'OpenGL'] : platform === 'win32' ? ['DirectX 12', 'Vulkan'] : ['Metal'],
       rawRendererString: gpuModel,
       benchmarkId: matchedGpu?.id ?? null,
@@ -332,6 +446,8 @@ export async function collectLocalSystemSpecs(): Promise<{
       display: 'unknown',
       powerThermal: batteryPercent !== null || cpuTempC !== null || gpuTempC !== null ? 'local_agent' : 'unknown',
     },
+    identificationStates,
+    detectedGpus,
     lastScannedAt: new Date().toISOString(),
   };
 

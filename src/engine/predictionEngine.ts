@@ -1,47 +1,76 @@
+import {
+  findCalibrationObservation,
+  getCalibrationObservationsForGame,
+} from '../data/benchmarkObservations.js';
+import { DESKTOP_CPUS, LAPTOP_CPUS, LAPTOP_GPUS } from '../data/benchmarks.js';
 import type {
   ApplicationEntry,
   BottleneckDetail,
   OptimizationProfileId,
   PerformancePrediction,
+  ResolutionTier,
   SystemProfile,
 } from '../types/smartspec.js';
 import type { EffectiveHardwareMetrics } from './hardwareScoring.js';
 
-function getDisplayResScale(system: SystemProfile): { pixelScale: number; vramResMult: number } {
+function getResolutionTier(system: SystemProfile): ResolutionTier {
   const h = system.display.heightPx ?? 1080;
-  if (h >= 2100) return { pixelScale: 0.46, vramResMult: 1.42 }; // 4K (4x pixels of 1080p, ~0.46x raster throughput)
-  if (h >= 1400) return { pixelScale: 0.72, vramResMult: 1.2 };  // 1440p (1.78x pixels of 1080p)
-  if (h <= 768) return { pixelScale: 1.32, vramResMult: 0.85 };  // 720p/768p laptop panel
-  return { pixelScale: 1.0, vramResMult: 1.0 };                  // 1080p / 1200p
+  if (h >= 2100) return '4k';
+  if (h >= 1400) return '1440p';
+  if (h <= 768) return '720p';
+  return '1080p';
+}
+
+function getGameResolutionScale(app: ApplicationEntry, res: ResolutionTier): { pixelScale: number; vramResMult: number } {
+  // Fix #8: Use per-game resolution scaling curves when defined; otherwise derive from GPU vs CPU weight
+  const gpuW = app.workloadWeights.gpuWeight;
+  const customScale = app.resolutionScaling?.[res];
+  if (typeof customScale === 'number') {
+    const vramResMult = res === '4k' ? 1.4 : res === '1440p' ? 1.2 : res === '720p' ? 0.84 : 1.0;
+    return { pixelScale: customScale, vramResMult };
+  }
+
+  // GPU-heavy AAA titles drop steeply at 1440p/4K; CPU-bound titles drop much less
+  const defaultCurves: Record<ResolutionTier, number> = {
+    '720p': 1 + gpuW * 0.42,
+    '1080p': 1.0,
+    '1440p': 1 - gpuW * 0.37,
+    '4k': 1 - gpuW * 0.72,
+  };
+  const vramResMult = res === '4k' ? 1.42 : res === '1440p' ? 1.2 : res === '720p' ? 0.85 : 1.0;
+  return { pixelScale: Math.max(0.28, defaultCurves[res]), vramResMult };
 }
 
 function getProfileTuning(
   profileId: OptimizationProfileId,
-  kind: 'game' | 'pro',
+  app: ApplicationEntry,
   gpuSupportsUpscaling: boolean
 ): { gpuScale: number; cpuScale: number; vramMult: number; proMult: number } {
-  const upscaleGain = gpuSupportsUpscaling ? 1.28 : 1.18;
+  // Fix #1: Per-game upscaling improvement rather than universal 28%
+  const gameUpscale = app.upscalerCompatibility?.typicalUpscaleGain ?? 1.22;
+  const effectiveUpscale = gpuSupportsUpscaling ? gameUpscale : 1.0;
+
   switch (profileId) {
     case 'max_fps':
     case 'performance_mode':
       return {
-        gpuScale: kind === 'game' ? upscaleGain * 1.1 : 1.06,
-        cpuScale: 1.12,
+        gpuScale: app.kind === 'game' ? (gpuSupportsUpscaling ? effectiveUpscale * 1.12 : 1.22) : 1.06,
+        cpuScale: 1.1,
         vramMult: 0.82,
         proMult: 1.06,
       };
     case 'balanced':
     case 'balanced_mode':
       return {
-        gpuScale: kind === 'game' ? 1.12 : 1.0,
-        cpuScale: 1.03,
+        gpuScale: app.kind === 'game' ? (gpuSupportsUpscaling ? Math.max(1.08, effectiveUpscale * 0.92) : 1.08) : 1.0,
+        cpuScale: 1.02,
         vramMult: 0.94,
         proMult: 1.0,
       };
     case 'max_quality':
       return {
-        gpuScale: kind === 'game' ? 0.84 : 1.0,
-        cpuScale: 0.95,
+        gpuScale: app.kind === 'game' ? 0.86 : 1.0,
+        cpuScale: 0.96,
         vramMult: 1.16,
         proMult: 1.0,
       };
@@ -55,20 +84,74 @@ function getProfileTuning(
   }
 }
 
-/**
- * Pipelined CPU + GPU frame-time composition:
- * Total frame rate is strictly bounded by the slower stage (smooth-min p=3.2),
- * preventing a fast CPU from artificially inflating an underpowered GPU.
- */
 function combinePipelineFps(gpuFps: number, cpuFps: number): number {
   const p = 3.2;
   const inv = Math.pow(1 / Math.max(1, gpuFps), p) + Math.pow(1 / Math.max(1, cpuFps), p);
   return Math.pow(inv, -1 / p);
 }
 
+function getCpuSingleBaseline(cpuId: string): number {
+  const d = DESKTOP_CPUS.find((c) => c.id === cpuId);
+  if (d) return d.singleCoreScore;
+  const l = LAPTOP_CPUS.find((c) => c.id === cpuId);
+  if (l) return l.singleCoreScoreAtBaseTdp;
+  return 100;
+}
+
 /**
- * Section 6 & 11.H: Calibrated Performance Predictions
- * Derives FPS, utilization %, and memory footprint deterministically from hardware capacity vs workload demand.
+ * Fix #7: Independent 1% low prediction model based on empirical ratios,
+ * CPU scheduling headroom, memory bandwidth, storage streaming, and thermal throttling.
+ */
+function predictIndependentOnePercentLow(
+  system: SystemProfile,
+  app: ApplicationEntry,
+  hw: EffectiveHardwareMetrics,
+  avgFps: number,
+  rawPipelineFps: number,
+  cpuFps: number,
+  vramPenalty: number,
+  ramPenalty: number,
+  empiricalLowRatio: number | null
+): number {
+  // Base 1% low ratio from measured game data or game category pacing profile
+  let baseRatio =
+    empiricalLowRatio ??
+    (app.category === 'FPS & Tactical Shooters' || app.category === 'Competitive Games'
+      ? 0.69
+      : app.requirements.prefersNvme
+        ? 0.76
+        : 0.8);
+
+  // CPU scheduling saturation strongly compresses 1% lows
+  const cpuRatioToPipeline = cpuFps / Math.max(1, rawPipelineFps);
+  const cpuSchedulingAdj = cpuRatioToPipeline < 1.15 ? 0.88 : cpuRatioToPipeline > 1.5 ? 1.04 : 1.0;
+
+  // Memory bandwidth & capacity contention
+  const channelAdj =
+    system.ram.channelConfig === 'single' ? 0.84 : system.ram.channelConfig === 'quad' ? 1.03 : 1.0;
+  const memContentionAdj = Math.min(vramPenalty, ramPenalty) < 1 ? 0.78 : 1.0;
+
+  // Storage asset streaming hitches (HDD on streaming-heavy games tanks 1% lows)
+  const storageAdj =
+    system.storage.type === 'HDD' && app.requirements.prefersNvme
+      ? 0.76
+      : system.storage.type === 'SATA SSD' && app.workloadWeights.storageSensitivity === 'high'
+        ? 0.95
+        : 1.0;
+
+  // Thermal clock throttling variance
+  const thermalAdj = hw.thermalFactor < 0.85 ? 0.88 : hw.thermalFactor < 0.95 ? 0.95 : 1.0;
+
+  const finalRatio = Math.max(
+    0.42,
+    Math.min(0.93, baseRatio * cpuSchedulingAdj * channelAdj * memContentionAdj * storageAdj * thermalAdj)
+  );
+  return Math.max(4, Math.min(avgFps, Math.round(avgFps * finalRatio)));
+}
+
+/**
+ * Section 6 & Fixes #1, #4, #7, #8:
+ * Empirically anchored, game-scaled, confidence-calibrated Performance Predictions.
  */
 export function predictPerformance(
   system: SystemProfile,
@@ -80,6 +163,7 @@ export function predictPerformance(
   const req = app.requirements;
   const w = app.workloadWeights;
   const limitations: string[] = [];
+  const resTier = getResolutionTier(system);
 
   if (hw.gpuScore1080p < req.minGpuScore1080p) {
     limitations.push(`GPU compute/raster index (${hw.gpuScore1080p}) is below minimum baseline (${req.minGpuScore1080p}).`);
@@ -90,8 +174,12 @@ export function predictPerformance(
   if (hw.totalRamGb < req.minRamGb) {
     limitations.push(`System RAM (${hw.totalRamGb} GB) is below minimum ${req.minRamGb} GB requirement.`);
   }
-  if (hw.effectiveVramGb < req.minVramGb) {
-    limitations.push(`VRAM (${hw.effectiveVramGb} GB) is below minimum ${req.minVramGb} GB; expect texture downscaling or stutter.`);
+  if (hw.gpuClass === 'integrated' && req.minVramGb > hw.effectiveVramGb) {
+    limitations.push(
+      `Integrated GPU has 0 GB dedicated VRAM (effective shared DDR budget ~${hw.effectiveVramGb} GB vs ${req.minVramGb} GB minimum VRAM).`
+    );
+  } else if (hw.effectiveVramGb < req.minVramGb) {
+    limitations.push(`Dedicated VRAM (${hw.effectiveVramGb} GB) is below minimum ${req.minVramGb} GB; expect texture downscaling or stutter.`);
   }
   if (system.storage.type === 'HDD' && req.prefersNvme) {
     limitations.push('HDD storage will noticeably slow asset streaming, shader caching, and project loads vs NVMe SSD.');
@@ -104,7 +192,8 @@ export function predictPerformance(
   if (
     hw.gpuScore1080p < req.minGpuScore1080p * 0.8 ||
     hw.totalRamGb < req.minRamGb * 0.85 ||
-    hw.effectiveVramGb < req.minVramGb * 0.7
+    (hw.gpuClass !== 'integrated' && hw.effectiveVramGb < req.minVramGb * 0.7) ||
+    (hw.gpuClass === 'integrated' && req.minVramGb >= 6)
   ) {
     compatibilityStatus = 'Below Minimum';
   } else if (limitations.length > 0) {
@@ -116,14 +205,14 @@ export function predictPerformance(
     compatibilityStatus = 'Playable / Capable';
   }
 
-  const { pixelScale, vramResMult } = getDisplayResScale(system);
+  const { pixelScale, vramResMult } = getGameResolutionScale(app, resTier);
   const gpuHasUpscaler =
     (system.gpu.supportsDlss && w.supportsDlss) ||
     (system.gpu.supportsFsr && w.supportsFsr) ||
     (system.gpu.supportsXess && w.supportsXess);
-  const tuning = getProfileTuning(profileId, app.kind, gpuHasUpscaler);
+  const tuning = getProfileTuning(profileId, app, gpuHasUpscaler);
 
-  // Calibrated Memory Footprint (never artificially inflated above actual game tier)
+  // Calibrated Memory Footprint
   const baseRamFootprint =
     app.kind === 'game'
       ? req.minRamGb * 0.52 + (req.recommendedRamGb - req.minRamGb) * 0.32
@@ -138,21 +227,60 @@ export function predictPerformance(
     Math.max(0.6, baseVramFootprint * tuning.vramMult * vramResMult).toFixed(1)
   );
 
+  const sharedMemoryNote =
+    hw.gpuClass === 'integrated'
+      ? `0 GB dedicated VRAM • ~${hw.sharedGpuMemoryGb} GB shared system RAM (${hw.totalRamGb} GB total, ${hw.availableRamGb} GB available).`
+      : undefined;
+
   const confidenceReasons = [...hw.confidenceReasons];
   if (app.isCustom) {
-    confidenceReasons.push('Custom application uses heuristic workload weights rather than empirical game benchmarks.');
+    confidenceReasons.push('Custom application uses user-specified workload characteristics rather than empirical benchmarks.');
   }
 
   if (app.kind === 'game') {
     const baseFps = app.baselineFps1080pHigh ?? 75;
     const activeGpuScore =
-      (system.display.heightPx ?? 1080) >= 2100
-        ? hw.gpuScore4k
-        : (system.display.heightPx ?? 1080) >= 1400
-          ? hw.gpuScore1440p
-          : hw.gpuScore1080p;
+      resTier === '4k' ? hw.gpuScore4k : resTier === '1440p' ? hw.gpuScore1440p : hw.gpuScore1080p;
 
-    const gpuFps = baseFps * (activeGpuScore / 100) * pixelScale * tuning.gpuScale;
+    // Check Dataset 2 for a direct or nearby measured observation (Fix #1 & #2)
+    const directObs = findCalibrationObservation(app.id, hw.matchedGpuId, resTier);
+    const gameObsList = getCalibrationObservationsForGame(app.id);
+    const empiricalLowRatio =
+      directObs
+        ? directObs.onePercentLowFps / Math.max(1, directObs.averageFps)
+        : gameObsList.length > 0
+          ? gameObsList.reduce((sum, o) => sum + o.onePercentLowFps / Math.max(1, o.averageFps), 0) / gameObsList.length
+          : null;
+
+    let gpuFps: number;
+    let source = app.isCustom ? ('Heuristic Estimate (Incomplete Specs)' as const) : hw.source;
+
+    if (directObs && !app.isCustom) {
+      // Anchor directly to measured benchmark FPS!
+      const obsResScale = getGameResolutionScale(app, directObs.resolution).pixelScale;
+      const targetResRatio = pixelScale / Math.max(0.2, obsResScale);
+
+      // Adjust for laptop TGP delta if benchmark used a specific TGP
+      let tgpAdj = 1.0;
+      if (directObs.gpuClass === 'laptop_dedicated' && directObs.laptopTgpWatts && system.laptop.gpuTgpWatts) {
+        const refLap = LAPTOP_GPUS.find((g) => g.id === directObs.gpuId);
+        if (refLap) {
+          tgpAdj = Math.max(0.5, Math.min(1.18, Math.pow(system.laptop.gpuTgpWatts / directObs.laptopTgpWatts, 0.58)));
+        }
+      }
+
+      // Note: Dataset 2 records represent High Native (upscaling off); balanced/max_fps apply tuning deltas
+      const profileRelativeToHigh = profileId === 'max_quality' ? 0.88 : tuning.gpuScale;
+      gpuFps = directObs.averageFps * targetResRatio * tgpAdj * hw.thermalFactor * hw.powerFactor * profileRelativeToHigh;
+      if (hw.confidenceLevel === 'High') {
+        source = 'Benchmark Dataset (Matched Measurement)';
+      }
+      confidenceReasons.push(
+        `Anchored to ${directObs.sourceName} (${directObs.gameVersion}, ${directObs.resolution} ${directObs.preset}: ${directObs.averageFps} avg / ${directObs.onePercentLowFps} 1% low).`
+      );
+    } else {
+      gpuFps = baseFps * (activeGpuScore / 100) * pixelScale * tuning.gpuScale;
+    }
 
     const cpuWeightSum = Math.max(0.05, w.cpuSingleWeight + w.cpuMultiWeight);
     const cpuComposite =
@@ -160,11 +288,17 @@ export function predictPerformance(
         hw.cpuMultiScore * (w.cpuMultiWeight / cpuWeightSum)) /
       100;
     const cpuHeadroomFactor = 1.05 + w.gpuWeight * 0.65;
-    const cpuFps = baseFps * cpuHeadroomFactor * cpuComposite * tuning.cpuScale;
+    let cpuFps = baseFps * cpuHeadroomFactor * cpuComposite * tuning.cpuScale;
+
+    if (directObs) {
+      const obsCpuBaseline = getCpuSingleBaseline(directObs.cpuId) / 100;
+      const cpuScaleRelToObs = cpuComposite / Math.max(0.4, obsCpuBaseline);
+      cpuFps = Math.max(cpuFps, directObs.averageFps * 1.15 * cpuScaleRelToObs * tuning.cpuScale);
+    }
 
     const prePenaltyFps = combinePipelineFps(gpuFps, cpuFps);
 
-    // VRAM / System RAM thrashing penalties if physically under-provisioned
+    // Memory capacity penalties
     const vramPenalty =
       hw.effectiveVramGb < estimatedVramRequiredGb
         ? Math.max(0.55, hw.effectiveVramGb / Math.max(0.5, estimatedVramRequiredGb))
@@ -176,7 +310,6 @@ export function predictPerformance(
 
     const rawPipelineFps = prePenaltyFps * vramPenalty * ramPenalty;
 
-    // Utilization derived from compute stage saturation (PCIe swap stalls slightly reduce busy %)
     const stallFactor = vramPenalty < 1 || ramPenalty < 1 ? 0.93 : 1.0;
     const capRatioGpu = Math.min(0.99, Math.max(0.22, (prePenaltyFps / Math.max(1, gpuFps)) * stallFactor));
     const capRatioCpu = Math.min(0.98, Math.max(0.18, (prePenaltyFps / Math.max(1, cpuFps)) * stallFactor));
@@ -190,24 +323,27 @@ export function predictPerformance(
     }
     avgFps = Math.max(8, Math.min(480, avgFps));
 
-    // Scale utilization down if capped below full stage capacity
     const capScaling = rawPipelineFps > 0 ? Math.min(1, avgFps / rawPipelineFps) : 1;
     const expectedGpuUtilization = Math.round(Math.min(99, capRatioGpu * 98 * capScaling));
     const expectedCpuUtilization = Math.round(Math.min(98, capRatioCpu * 92 * capScaling));
 
-    const spread = hw.confidenceLevel === 'High' ? 0.08 : hw.confidenceLevel === 'Medium' ? 0.13 : 0.2;
+    const spread = hw.confidenceLevel === 'High' ? 0.08 : hw.confidenceLevel === 'Medium' ? 0.14 : 0.22;
     const estimatedFpsMin = Math.max(6, Math.round(avgFps * (1 - spread)));
     const estimatedFpsMax = app.engineFpsCap
       ? Math.min(app.engineFpsCap, Math.round(avgFps * (1 + spread)))
       : Math.round(avgFps * (1 + spread));
 
-    const stabilityFactor =
-      vramPenalty < 1 || ramPenalty < 1
-        ? 0.65
-        : hw.thermalFactor < 0.88
-          ? 0.75
-          : 0.84;
-    const estimated1PercentLow = Math.max(5, Math.round(estimatedFpsMin * stabilityFactor));
+    const estimated1PercentLow = predictIndependentOnePercentLow(
+      system,
+      app,
+      hw,
+      avgFps,
+      rawPipelineFps,
+      cpuFps,
+      vramPenalty,
+      ramPenalty,
+      empiricalLowRatio
+    );
 
     return {
       workloadKind: 'game',
@@ -219,17 +355,20 @@ export function predictPerformance(
       expectedCpuUtilization,
       estimatedRamUsageGb,
       estimatedVramRequiredGb,
+      sharedMemoryNote,
       compatibilityStatus,
       compatibilityLimitations: limitations,
-      source: app.isCustom ? 'Heuristic Estimate (Incomplete Specs)' : hw.source,
+      source,
       confidenceLevel: app.isCustom ? 'Low' : hw.confidenceLevel,
       confidenceReasons,
+      assumedFields: hw.assumedFields,
+      matchedObservation: directObs ?? undefined,
       disclaimer:
-        'Deterministic pipeline estimate derived from benchmark ratios, resolution scaling, VRAM/RAM capacity, and TGP/thermal limits.',
+        'Modeled estimate derived from hardware benchmarks, resolution curves, memory budgets, and TGP/thermal constraints — never guaranteed as an exact FPS measurement.',
     };
   }
 
-  // Professional workload prediction (capacity-based)
+  // Professional workload prediction
   const gpuRatio = hw.gpuComputeScore / Math.max(20, req.recommendedGpuScore1080p);
   const cpuSingleRatio = hw.cpuSingleScore / Math.max(20, req.recommendedCpuSingle);
   const cpuMultiRatio = hw.cpuMultiScore / Math.max(20, req.recommendedCpuMulti);
@@ -245,8 +384,15 @@ export function predictPerformance(
     Math.min(100, Math.round(weightedCapacity * 74 * memoryPenalty * vramPenalty * tuning.proMult))
   );
 
-  const expectedGpuUtilization = Math.round(Math.min(98, Math.max(15, (w.gpuWeight * 95 + 15) * (profileId === 'battery_saver_mode' ? 0.78 : 1))));
-  const expectedCpuUtilization = Math.round(Math.min(98, Math.max(22, ((w.cpuSingleWeight + w.cpuMultiWeight) * 95 + 20) * (profileId === 'battery_saver_mode' ? 0.78 : 1))));
+  const expectedGpuUtilization = Math.round(
+    Math.min(98, Math.max(15, (w.gpuWeight * 95 + 15) * (profileId === 'battery_saver_mode' ? 0.78 : 1)))
+  );
+  const expectedCpuUtilization = Math.round(
+    Math.min(
+      98,
+      Math.max(22, ((w.cpuSingleWeight + w.cpuMultiWeight) * 95 + 20) * (profileId === 'battery_saver_mode' ? 0.78 : 1))
+    )
+  );
 
   let renderPerformanceTier = 'Workstation Elite';
   let relativeSpeedupLabel = 'Fast real-time playback & rapid exports';
@@ -270,11 +416,13 @@ export function predictPerformance(
     expectedCpuUtilization,
     estimatedRamUsageGb,
     estimatedVramRequiredGb,
+    sharedMemoryNote,
     compatibilityStatus,
     compatibilityLimitations: limitations,
     source: app.isCustom ? 'Heuristic Estimate (Incomplete Specs)' : hw.source,
     confidenceLevel: app.isCustom ? 'Low' : hw.confidenceLevel,
     confidenceReasons,
+    assumedFields: hw.assumedFields,
     disclaimer:
       'Modeled workload score derived from hardware compute ratios, memory capacity, and thermal/power profile.',
   };

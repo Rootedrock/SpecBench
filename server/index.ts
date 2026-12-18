@@ -23,6 +23,7 @@ import {
   listSavedConfigurations,
 } from './db.js';
 import { collectLocalSystemSpecs } from './systemAgent.js';
+import { validateAnalyzePayload, validateCustomAppPayload } from './validation.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -85,23 +86,29 @@ app.get('/api/apps', (_req, res) => {
 });
 
 app.post('/api/apps/custom', (req, res) => {
-  const { name, category, demandTier } = req.body ?? {};
-  if (!name || !category) {
-    res.status(400).json({ error: 'name and category are required' });
+  const parsed = validateCustomAppPayload(req.body);
+  if (!parsed.ok) {
+    res.status(400).json({
+      error: 'Invalid custom application payload',
+      details: parsed.errors,
+    });
     return;
   }
-  const customApp = createCustomApplication(name, category, demandTier || 'moderate');
+  const customApp = createCustomApplication(parsed.name, parsed.category, parsed.demandTier, parsed.options);
   insertCustomApp(customApp);
   res.status(201).json(customApp);
 });
 
 app.post('/api/analyze', (req, res) => {
-  const { system, application, profileId } = req.body ?? {};
-  if (!system || !application) {
-    res.status(400).json({ error: 'system and application payloads are required' });
+  const parsed = validateAnalyzePayload(req.body);
+  if (!parsed.ok) {
+    res.status(400).json({
+      error: 'Invalid analysis request payload',
+      details: parsed.errors,
+    });
     return;
   }
-  const result = runOptimizationAnalysis(system, application, profileId || 'balanced');
+  const result = runOptimizationAnalysis(parsed.system, parsed.application, parsed.profileId);
   res.json(result);
 });
 

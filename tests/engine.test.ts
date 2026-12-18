@@ -1,11 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { APP_CATEGORIES, APPLICATIONS, createCustomApplication } from '../src/data/applications';
-import { matchCpuBenchmark, matchGpuBenchmark } from '../src/data/benchmarks';
+import { GAME_BENCHMARK_OBSERVATIONS, getHoldoutValidationObservations } from '../src/data/benchmarkObservations';
+import {
+  DESKTOP_CPUS,
+  DESKTOP_GPUS,
+  INTEGRATED_GPUS,
+  LAPTOP_CPUS,
+  LAPTOP_GPUS,
+  matchCpuBenchmark,
+  matchGpuBenchmark,
+} from '../src/data/benchmarks';
 import { cleanRendererModel, createSampleProfile, parseImportedHardwareJson } from '../src/engine/hardwareDetect';
 import { computeEffectiveHardware } from '../src/engine/hardwareScoring';
 import { runOptimizationAnalysis } from '../src/engine/recommendationEngine';
 import { validateHardwareProfile } from '../src/engine/validation';
+import { validateAnalyzePayload, validateCustomAppPayload } from '../server/validation';
 
 test('Desktop GPU and Laptop GPU with identical model numbers use separate datasets and TGP scaling', () => {
   const desktopGpu = matchGpuBenchmark('RTX 4060', 'desktop_dedicated');
@@ -161,4 +171,183 @@ test('WebGL ANGLE cleaner preserves (TM)/(R) GPU models and JSON importer popula
   assert.equal(imported.ram.browserCapped, false);
   assert.equal(imported.cpu.benchmarkId, 'lcpu-ryzen-5-3500u');
   assert.equal(imported.gpu.benchmarkId, 'igpu-amd-vega-8');
+});
+
+interface BenchmarkValidation {
+  game: string;
+  cpu: string;
+  gpu: string;
+  resolution: string;
+  preset: string;
+  actualAverageFps: number;
+  actualOnePercentLow: number;
+  predictedAverageFps: number;
+  predictedOnePercentLow: number;
+  absErrorAvg: number;
+  absPctErrorAvg: number;
+}
+
+test('Benchmark observation dataset has full traceability and held-out validation meets accuracy targets (MAE/MAPE/RMSE)', () => {
+  // Every observation must include complete provenance & 1% low measurements
+  for (const obs of GAME_BENCHMARK_OBSERVATIONS) {
+    assert.ok(obs.sourceUrl.startsWith('https://'), `Missing HTTPS sourceUrl on ${obs.id}`);
+    assert.ok(obs.benchmarkDate.length >= 7, `Missing date on ${obs.id}`);
+    assert.ok(obs.gameVersion.length > 0 && obs.driverVersion.length > 0, `Missing versions on ${obs.id}`);
+    assert.ok(obs.averageFps > 0 && obs.onePercentLowFps > 0 && obs.onePercentLowFps <= obs.averageFps);
+  }
+
+  const holdout = getHoldoutValidationObservations();
+  assert.ok(holdout.length >= 5, 'Expected held-out Dataset 3 benchmark observations');
+
+  const validations: BenchmarkValidation[] = [];
+  for (const obs of holdout) {
+    const app = APPLICATIONS.find((a) => a.id === obs.gameId);
+    assert.ok(app, `App not found for holdout obs ${obs.id}`);
+
+    const base = createSampleProfile(obs.gpuClass === 'desktop_dedicated' ? 'gaming-desktop' : 'gaming-laptop');
+    const cpuBench = [...DESKTOP_CPUS, ...LAPTOP_CPUS].find((c) => c.id === obs.cpuId);
+    const gpuBench = [...DESKTOP_GPUS, ...LAPTOP_GPUS, ...INTEGRATED_GPUS].find((g) => g.id === obs.gpuId);
+    assert.ok(cpuBench && gpuBench, `Benchmarks not found for ${obs.id}`);
+
+    base.cpu.benchmarkId = cpuBench.id;
+    base.cpu.model = cpuBench.name;
+    base.cpu.cores = cpuBench.cores;
+    base.cpu.threads = cpuBench.threads;
+
+    base.gpu.benchmarkId = gpuBench.id;
+    base.gpu.model = gpuBench.name;
+    base.gpu.gpuClass = obs.gpuClass;
+    base.gpu.vramGb = 'vramGb' in gpuBench ? gpuBench.vramGb : 0;
+    base.gpu.dedicatedVramGb = 'vramGb' in gpuBench ? gpuBench.vramGb : 0;
+    if (obs.laptopTgpWatts && base.deviceCategory === 'laptop') {
+      base.laptop.gpuTgpWatts = obs.laptopTgpWatts;
+    }
+
+    const resMap = {
+      '720p': [1280, 720],
+      '1080p': [1920, 1080],
+      '1440p': [2560, 1440],
+      '4k': [3840, 2160],
+    } as const;
+    base.display.widthPx = resMap[obs.resolution][0];
+    base.display.heightPx = resMap[obs.resolution][1];
+
+    const profileId =
+      obs.gpuClass === 'desktop_dedicated'
+        ? obs.preset.toLowerCase().includes('competitive') || obs.preset.toLowerCase().includes('low')
+          ? 'max_fps'
+          : 'balanced'
+        : obs.preset.toLowerCase().includes('competitive') || obs.preset.toLowerCase().includes('low')
+          ? 'performance_mode'
+          : 'balanced_mode';
+
+    const res = runOptimizationAnalysis(base, app, profileId);
+    const predAvg = res.prediction.estimatedFpsAvg ?? 0;
+    const predLow = res.prediction.estimated1PercentLow ?? 0;
+    const absErr = Math.abs(predAvg - obs.averageFps);
+    const pctErr = (absErr / obs.averageFps) * 100;
+
+    validations.push({
+      game: obs.gameName,
+      cpu: obs.testConfig.cpuModel,
+      gpu: obs.testConfig.gpuModel,
+      resolution: obs.resolution,
+      preset: obs.preset,
+      actualAverageFps: obs.averageFps,
+      actualOnePercentLow: obs.onePercentLowFps,
+      predictedAverageFps: predAvg,
+      predictedOnePercentLow: predLow,
+      absErrorAvg: absErr,
+      absPctErrorAvg: pctErr,
+    });
+  }
+
+  const mae = validations.reduce((s, v) => s + v.absErrorAvg, 0) / validations.length;
+  const mape = validations.reduce((s, v) => s + v.absPctErrorAvg, 0) / validations.length;
+  const rmse = Math.sqrt(validations.reduce((s, v) => s + v.absErrorAvg ** 2, 0) / validations.length);
+  const lowMae =
+    validations.reduce((s, v) => s + Math.abs(v.predictedOnePercentLow - v.actualOnePercentLow), 0) / validations.length;
+
+  assert.ok(mape <= 25, `Expected held-out MAPE <= 25%, got ${mape.toFixed(1)}% (MAE=${mae.toFixed(1)}, RMSE=${rmse.toFixed(1)})`);
+  assert.ok(lowMae <= 45, `Expected 1% low MAE <= 45 FPS, got ${lowMae.toFixed(1)}`);
+});
+
+test('Identification states track Verified vs Matched vs Estimated vs Unknown and disclose assumed fields', () => {
+  const unknownRig = createSampleProfile('gaming-desktop');
+  unknownRig.cpu.model = null;
+  unknownRig.cpu.benchmarkId = null;
+  unknownRig.cpu.cores = null;
+  unknownRig.cpu.threads = null;
+  unknownRig.ram.totalGb = null;
+  unknownRig.ram.browserCapped = true;
+  unknownRig.display.refreshRateEstimated = true;
+  unknownRig.provenance.cpu = 'browser';
+  unknownRig.provenance.gpu = 'browser';
+  unknownRig.provenance.ram = 'browser';
+
+  const cp = APPLICATIONS.find((a) => a.id === 'cyberpunk-2077')!;
+  const res = runOptimizationAnalysis(unknownRig, cp, 'balanced');
+
+  assert.equal(res.identificationStates?.cpu, 'unknown');
+  assert.equal(res.identificationStates?.displayRefresh, 'estimated');
+  assert.equal(res.prediction.confidenceLevel, 'Low');
+  assert.ok((res.prediction.assumedFields?.length ?? 0) >= 2);
+});
+
+test('Integrated GPU keeps 0 GB dedicated VRAM distinct from shared system RAM and custom workload options work', () => {
+  const ultrabook = createSampleProfile('ultrabook-igpu');
+  const hw = computeEffectiveHardware(ultrabook, 'balanced_mode');
+  assert.equal(hw.dedicatedVramGb, 0);
+  assert.ok(hw.sharedGpuMemoryGb > 0);
+  assert.ok(hw.effectiveVramGb <= 4.0 && hw.effectiveVramGb <= hw.sharedGpuMemoryGb);
+
+  const customApp = createCustomApplication('Local LLM Server', 'Machine Learning and AI', 'heavy', {
+    gpuRenderHeavy: 85,
+    cpuCompileHeavy: 15,
+    requiresCuda: true,
+    memoryGb: 32,
+    vramGb: 16,
+    prefersNvme: true,
+  });
+  assert.equal(customApp.requirements.recommendedRamGb, 32);
+  assert.equal(customApp.requirements.recommendedVramGb, 16);
+  assert.equal(customApp.workloadWeights.supportsCudaAcceleration, true);
+
+  // Per-game upscaling compatibility differentiates Cyberpunk 2077 DLSS 3.7 vs non-DLSS title
+  const cp = APPLICATIONS.find((a) => a.id === 'cyberpunk-2077')!;
+  const desktop = createSampleProfile('gaming-desktop');
+  const cpRes = runOptimizationAnalysis(desktop, cp, 'balanced');
+  const upscalerRow = cpRes.gameSettings?.find((s) => s.key === 'upscaler');
+  assert.ok(upscalerRow?.value.includes('DLSS 3.7'));
+});
+
+test('Backend API schema validator rejects malformed inputs, unknown benchmark IDs, and invalid numbers', () => {
+  const validSys = createSampleProfile('gaming-desktop');
+  const validApp = APPLICATIONS[0];
+
+  const okRes = validateAnalyzePayload({ system: validSys, application: validApp, profileId: 'balanced' });
+  assert.equal(okRes.ok, true);
+
+  const badSys = structuredClone(validSys);
+  badSys.cpu.benchmarkId = 'fake-cpu-id';
+  badSys.ram.totalGb = -12;
+  const badRes = validateAnalyzePayload({
+    system: badSys,
+    application: validApp,
+    profileId: 'nonexistent_profile',
+  });
+  assert.equal(badRes.ok, false);
+  if (!badRes.ok) {
+    assert.ok(badRes.errors.some((e) => e.field === 'system.cpu.benchmarkId'));
+    assert.ok(badRes.errors.some((e) => e.field === 'system.ram.totalGb'));
+    assert.ok(badRes.errors.some((e) => e.field === 'profileId'));
+  }
+
+  const badCustom = validateCustomAppPayload({
+    name: '',
+    category: 'AAA Games',
+    demandTier: 'invalid_tier',
+    options: { memoryGb: 9999 },
+  });
+  assert.equal(badCustom.ok, false);
 });

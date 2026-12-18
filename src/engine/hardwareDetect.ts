@@ -256,6 +256,9 @@ export async function detectBrowserHardware(): Promise<SystemProfile> {
   const gpuVendor = inferGpuVendor(cleanedGpu || webgl.vendor || webgpuInfo.vendor);
   const inferredClass = inferGpuClassFromString(cleanedGpu || webgl.renderer);
   const matchedGpu = matchGpuBenchmark(cleanedGpu || webgl.renderer, inferredClass);
+  const isIntegrated = (matchedGpu?.kind ?? inferredClass) === 'integrated';
+  const matchedVram = matchedGpu?.desktop?.vramGb ?? matchedGpu?.laptop?.vramGb ?? null;
+  const sharedBudget = isIntegrated && browserRam ? Number(Math.min(browserRam * 0.5, 8).toFixed(1)) : null;
 
   // Battery detection (often indicates a laptop if battery exists and isn't 100% permanent AC desktop)
   let batteryPercent: number | null = null;
@@ -319,7 +322,11 @@ export async function detectBrowserHardware(): Promise<SystemProfile> {
       manufacturer: gpuVendor,
       model: cleanedGpu,
       gpuClass: matchedGpu?.kind ?? inferredClass,
-      vramGb: matchedGpu?.desktop?.vramGb ?? matchedGpu?.laptop?.vramGb ?? null,
+      // Integrated GPUs have 0 dedicated VRAM; never treat shared RAM as dedicated VRAM
+      vramGb: isIntegrated ? 0 : matchedVram,
+      dedicatedVramGb: isIntegrated ? 0 : matchedVram,
+      sharedGpuMemoryGb: sharedBudget,
+      gpuMemoryBudgetGb: isIntegrated ? sharedBudget : matchedVram,
       graphicsApis: webgl.apis,
       rawRendererString: webgl.renderer,
       benchmarkId: matchedGpu?.id ?? null,
@@ -391,6 +398,14 @@ export async function detectBrowserHardware(): Promise<SystemProfile> {
       storage: quotaTotalGb ? 'browser' : 'unknown',
       display: screenW ? 'browser' : 'unknown',
       powerThermal: batteryPercent !== null ? 'browser' : 'unknown',
+    },
+    identificationStates: {
+      deviceCategory: inferredDeviceCategory ? 'estimated' : 'unknown',
+      cpu: 'unknown', // Browsers never expose exact CPU model
+      gpu: matchedGpu ? 'matched' : cleanedGpu ? 'estimated' : 'unknown',
+      vram: isIntegrated ? 'matched' : matchedVram !== null ? 'matched' : 'unknown',
+      ram: browserRam ? 'estimated' : 'unknown',
+      displayRefresh: refreshRateHz ? 'estimated' : 'unknown',
     },
     lastScannedAt: new Date().toISOString(),
   };
@@ -524,7 +539,10 @@ export function createSampleProfile(preset: 'gaming-laptop' | 'gaming-desktop' |
         manufacturer: 'AMD',
         model: gpu.integrated!.name,
         gpuClass: 'integrated',
-        vramGb: 2, // Shared UMA allocation
+        vramGb: 0,
+        dedicatedVramGb: 0,
+        sharedGpuMemoryGb: 8,
+        gpuMemoryBudgetGb: 8,
         graphicsApis: ['Vulkan 1.3', 'OpenGL 4.6', 'DirectX 12', 'WebGL 2.0'],
         rawRendererString: gpu.integrated!.name,
         benchmarkId: gpu.id,

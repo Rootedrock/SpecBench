@@ -8,7 +8,7 @@ import {
   Wrench,
   XCircle,
 } from 'lucide-react';
-import { APP_CATEGORIES } from '../data/applications';
+import { APP_CATEGORIES, type CustomWorkloadOptions } from '../data/applications';
 import type { AppCategory, ApplicationEntry, OptimizationResult } from '../types/smartspec';
 import type { NavSection } from './CommandDeck';
 
@@ -17,7 +17,12 @@ interface AppOptimizerProps {
   selectedApp: ApplicationEntry;
   result: OptimizationResult;
   onSelectApp: (app: ApplicationEntry) => void;
-  onCreateCustomApp: (name: string, category: AppCategory, demandTier: 'light' | 'moderate' | 'heavy' | 'extreme') => void;
+  onCreateCustomApp: (
+    name: string,
+    category: AppCategory,
+    demandTier: 'light' | 'moderate' | 'heavy' | 'extreme',
+    options?: CustomWorkloadOptions
+  ) => void;
   onNavigate: (section: NavSection) => void;
 }
 
@@ -58,6 +63,12 @@ export const AppOptimizer: React.FC<AppOptimizerProps> = ({
   const [customName, setCustomName] = useState('');
   const [customCategory, setCustomCategory] = useState<AppCategory>('AAA Games');
   const [customTier, setCustomTier] = useState<'light' | 'moderate' | 'heavy' | 'extreme'>('moderate');
+  const [gpuRenderHeavy, setGpuRenderHeavy] = useState<number>(65);
+  const [cpuCompileHeavy, setCpuCompileHeavy] = useState<number>(35);
+  const [requiresCuda, setRequiresCuda] = useState(false);
+  const [prefersNvme, setPrefersNvme] = useState(true);
+  const [customMemoryGb, setCustomMemoryGb] = useState<string>('');
+  const [customVramGb, setCustomVramGb] = useState<string>('');
 
   const filteredApps = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -78,8 +89,17 @@ export const AppOptimizer: React.FC<AppOptimizerProps> = ({
   const handleAddCustom = (e: React.FormEvent) => {
     e.preventDefault();
     if (!customName.trim()) return;
-    onCreateCustomApp(customName.trim(), customCategory, customTier);
+    onCreateCustomApp(customName.trim(), customCategory, customTier, {
+      gpuRenderHeavy,
+      cpuCompileHeavy,
+      requiresCuda,
+      prefersNvme,
+      memoryGb: customMemoryGb ? Number(customMemoryGb) : undefined,
+      vramGb: customVramGb ? Number(customVramGb) : undefined,
+    });
     setCustomName('');
+    setCustomMemoryGb('');
+    setCustomVramGb('');
     setShowCustomForm(false);
   };
 
@@ -150,6 +170,66 @@ export const AppOptimizer: React.FC<AppOptimizerProps> = ({
                 <option value="extreme">Extreme (Path RT / 3D / LLMs)</option>
               </select>
             </label>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs pt-2 border-t border-slate-800/80">
+            <label className="block space-y-1">
+              <span className="text-slate-400">Target RAM Usage (GB)</span>
+              <input
+                type="number"
+                min={2}
+                max={256}
+                value={customMemoryGb}
+                onChange={(e) => setCustomMemoryGb(e.target.value)}
+                placeholder="Auto from tier"
+                className="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-slate-100"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-slate-400">Target VRAM Usage (GB)</span>
+              <input
+                type="number"
+                min={0}
+                max={96}
+                value={customVramGb}
+                onChange={(e) => setCustomVramGb(e.target.value)}
+                placeholder="Auto from tier"
+                className="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-slate-100"
+              />
+            </label>
+            <div className="md:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <label className="block space-y-1">
+                <span className="text-slate-400">GPU Render Weight ({gpuRenderHeavy}%)</span>
+                <input
+                  type="range"
+                  min={5}
+                  max={95}
+                  value={gpuRenderHeavy}
+                  onChange={(e) => setGpuRenderHeavy(Number(e.target.value))}
+                  className="w-full accent-emerald-400"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-slate-400">CPU Compile / Multi-Thread Weight ({cpuCompileHeavy}%)</span>
+                <input
+                  type="range"
+                  min={5}
+                  max={95}
+                  value={cpuCompileHeavy}
+                  onChange={(e) => setCpuCompileHeavy(Number(e.target.value))}
+                  className="w-full accent-cyan-400"
+                />
+              </label>
+              <div className="sm:col-span-2 flex flex-wrap items-center gap-4">
+                <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                  <input type="checkbox" checked={requiresCuda} onChange={(e) => setRequiresCuda(e.target.checked)} />
+                  CUDA / GPU Compute Required
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                  <input type="checkbox" checked={prefersNvme} onChange={(e) => setPrefersNvme(e.target.checked)} />
+                  Fast NVMe Streaming
+                </label>
+              </div>
+            </div>
           </div>
           <div className="flex justify-end gap-2">
             <button

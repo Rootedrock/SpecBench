@@ -1,4 +1,4 @@
-import type { AppCategory, ApplicationEntry, WorkloadKind } from '../types/smartspec.js';
+import type { AppCategory, ApplicationEntry, ResolutionTier, WorkloadKind } from '../types/smartspec.js';
 
 export const APP_CATEGORIES: AppCategory[] = [
   'AAA Games',
@@ -72,6 +72,9 @@ interface GameSpecInput {
   rt?: boolean;
   fps1080pHigh: number;
   engineFpsCap?: number;
+  resolutionScaling?: Partial<Record<ResolutionTier, number>>;
+  upscalerCompatibility?: ApplicationEntry['upscalerCompatibility'];
+  gameSpecificTuning?: ApplicationEntry['gameSpecificTuning'];
   note: string;
 }
 
@@ -116,6 +119,16 @@ function game(g: GameSpecInput): ApplicationEntry {
     },
     baselineFps1080pHigh: g.fps1080pHigh,
     engineFpsCap: g.engineFpsCap,
+    resolutionScaling: g.resolutionScaling,
+    upscalerCompatibility: g.upscalerCompatibility ?? {
+      dlssVersion: g.dlss ? 'DLSS 2/3' : null,
+      fsrVersion: g.fsr ? 'FSR 2/3' : null,
+      xessVersion: g.xess ? 'XeSS 1.x' : null,
+      frameGenSupported: false,
+      reflexSupported: Boolean(g.dlss),
+      typicalUpscaleGain: g.gpuWeight && g.gpuWeight >= 0.7 ? 1.3 : 1.2,
+    },
+    gameSpecificTuning: g.gameSpecificTuning,
     benchmarkSourceNote: g.note,
   };
 }
@@ -132,7 +145,33 @@ const GAMES: ApplicationEntry[] = [
     recCpu: 105, recGpu: 100, recRam: 16, recVram: 8,
     prefersNvme: true, dlss: true, fsr: true, xess: true, rt: true, gpuWeight: 0.72, cpuSingleWeight: 0.18, cpuMultiWeight: 0.1,
     fps1080pHigh: 76,
-    note: 'CDPR 2.1 Phantom Liberty 1080p High (No RT, Native) RTX 3060 reference.',
+    resolutionScaling: { '720p': 1.28, '1080p': 1.0, '1440p': 0.72, '4k': 0.42 },
+    upscalerCompatibility: {
+      dlssVersion: 'DLSS 3.7 (SR + Ray Reconstruction + Frame Gen)',
+      fsrVersion: 'FSR 3.0 (SR + Frame Gen)',
+      xessVersion: 'XeSS 1.3',
+      frameGenSupported: true,
+      reflexSupported: true,
+      typicalUpscaleGain: 1.34,
+    },
+    gameSpecificTuning: {
+      shadows: {
+        label: 'Cascaded Shadows Resolution',
+        recommended: 'Medium (Distant Shadows High)',
+        explanation: 'Cascaded Shadows Resolution on High/Ultra costs 10-15% FPS in Dogtown/Night City with minimal visual gain.',
+      },
+      effects: {
+        label: 'Volumetric Fog & Cloud Quality',
+        recommended: 'Medium (Fog) / Medium (Clouds)',
+        explanation: 'Volumetric Fog Resolution on Ultra is one of the steepest GPU hits in Cyberpunk 2077; Medium preserves Night City atmosphere at +14% FPS.',
+      },
+      renderDistance: {
+        label: 'Crowd Density (CPU Load)',
+        recommended: 'Medium (or Low on 4-core CPUs)',
+        explanation: 'Directly scales CPU simulation threads in dense plazas like Jig-Jig Street and Dogtown.',
+      },
+    },
+    note: 'CDPR 2.12 Phantom Liberty 1080p High (No RT, Native) TechPowerUp reference.',
   }),
   game({
     id: 'black-myth-wukong',
@@ -144,6 +183,22 @@ const GAMES: ApplicationEntry[] = [
     recCpu: 108, recGpu: 115, recRam: 16, recVram: 8,
     prefersNvme: true, dlss: true, fsr: true, xess: true, rt: true, gpuWeight: 0.8, cpuSingleWeight: 0.12, cpuMultiWeight: 0.08,
     fps1080pHigh: 64,
+    resolutionScaling: { '720p': 1.34, '1080p': 1.0, '1440p': 0.71, '4k': 0.41 },
+    upscalerCompatibility: {
+      dlssVersion: 'DLSS 3.7 (SR + Frame Gen)',
+      fsrVersion: 'FSR 3.0 (SR + Frame Gen)',
+      xessVersion: 'XeSS 1.3',
+      frameGenSupported: true,
+      reflexSupported: true,
+      typicalUpscaleGain: 1.36,
+    },
+    gameSpecificTuning: {
+      shadows: {
+        label: 'Shadow Quality & Global Illumination',
+        recommended: 'High Shadows / Medium GI (Lumen)',
+        explanation: 'Cinematic GI in Black Myth: Wukong taxes Lumen heavily; Medium-High retains bounce lighting while saving ~18% GPU frame time.',
+      },
+    },
     note: 'UE5 1080p High (Native TSR, Full RT Off) RTX 3060 reference.',
   }),
   game({
@@ -363,8 +418,29 @@ const GAMES: ApplicationEntry[] = [
     minCpu: 65, minGpu: 24, minRam: 8, minVram: 4, minStorage: 85,
     recCpu: 118, recGpu: 75, recRam: 16, recVram: 6,
     prefersNvme: true, fsr: true, gpuWeight: 0.44, cpuSingleWeight: 0.44, cpuMultiWeight: 0.12,
-    fps1080pHigh: 225,
-    note: '1080p Competitive High shadows / MSAA 2x Dust2 RTX 3060 scaling.',
+    fps1080pHigh: 215,
+    resolutionScaling: { '720p': 1.18, '1080p': 1.0, '1440p': 0.78, '4k': 0.48 },
+    upscalerCompatibility: {
+      dlssVersion: null,
+      fsrVersion: 'FSR 1.0 (Disabled recommended for clarity)',
+      xessVersion: null,
+      frameGenSupported: false,
+      reflexSupported: true,
+      typicalUpscaleGain: 1.12,
+    },
+    gameSpecificTuning: {
+      antiAliasing: {
+        label: 'Multisampling Anti-Aliasing (MSAA)',
+        recommended: '2x MSAA (CMAA2 on iGPU)',
+        explanation: '4x/8x MSAA heavily taxes pixel fillrate in CS2 smokes; 2x MSAA keeps crisp edges while protecting 1% lows.',
+      },
+      shadows: {
+        label: 'Dynamic Shadows',
+        recommended: 'All (Competitive Visibility)',
+        explanation: 'Keeping Dynamic Shadows enabled reveals enemy shadows around corners in CS2; set Model/Particle detail Low instead.',
+      },
+    },
+    note: '1080p Competitive High shadows / MSAA 2x TechPowerUp reference.',
   }),
   game({
     id: 'valorant',
@@ -376,6 +452,22 @@ const GAMES: ApplicationEntry[] = [
     recCpu: 98, recGpu: 40, recRam: 16, recVram: 4,
     gpuWeight: 0.25, cpuSingleWeight: 0.62, cpuMultiWeight: 0.13,
     fps1080pHigh: 320,
+    resolutionScaling: { '720p': 1.08, '1080p': 1.0, '1440p': 0.88, '4k': 0.62 },
+    upscalerCompatibility: {
+      dlssVersion: null,
+      fsrVersion: null,
+      xessVersion: null,
+      frameGenSupported: false,
+      reflexSupported: true,
+      typicalUpscaleGain: 1.0,
+    },
+    gameSpecificTuning: {
+      multithreading: {
+        label: 'Multithreaded Rendering',
+        recommended: 'On (Enable NVIDIA Reflex On+Boost)',
+        explanation: 'Valorant is heavily CPU-dispatch bound; Multithreaded Rendering + Reflex cuts render-queue latency.',
+      },
+    },
     note: '1080p High competitive match scaling; strongly CPU-cache bound.',
   }),
   game({
@@ -2019,10 +2111,20 @@ const PRO_APPS: ApplicationEntry[] = [
 
 export const APPLICATIONS: ApplicationEntry[] = [...GAMES, ...PRO_APPS];
 
+export interface CustomWorkloadOptions {
+  gpuRenderHeavy?: number; // 0..100
+  cpuCompileHeavy?: number; // 0..100
+  memoryGb?: number;
+  vramGb?: number;
+  requiresCuda?: boolean;
+  prefersNvme?: boolean;
+}
+
 export function createCustomApplication(
   name: string,
   category: AppCategory,
-  demandTier: 'light' | 'moderate' | 'heavy' | 'extreme' = 'moderate'
+  demandTier: 'light' | 'moderate' | 'heavy' | 'extreme' = 'moderate',
+  options?: CustomWorkloadOptions
 ): ApplicationEntry {
   const kind: WorkloadKind = GAME_CATEGORIES.has(category) ? 'game' : 'pro';
 
@@ -2033,48 +2135,61 @@ export function createCustomApplication(
     extreme: { cpu: 125, gpu: 140, ram: 32, vram: 12, fps: 58 },
   }[demandTier];
 
+  const gpuRatio = options?.gpuRenderHeavy !== undefined ? Math.max(0.05, Math.min(0.9, options.gpuRenderHeavy / 100)) : null;
+  const cpuRatio = options?.cpuCompileHeavy !== undefined ? Math.max(0.05, Math.min(0.9, options.cpuCompileHeavy / 100)) : null;
+  const rawGpu = gpuRatio ?? (kind === 'game' ? 0.65 : category === 'Machine Learning and AI' ? 0.78 : 0.45);
+  const rawCpu = cpuRatio ?? 1 - rawGpu;
+  const normSum = rawGpu + rawCpu;
+  const gpuWeight = Number((rawGpu / normSum).toFixed(2));
+  const cpuTotal = Number((1 - gpuWeight).toFixed(2));
+  const cpuSingleWeight = Number((cpuTotal * (kind === 'game' ? 0.68 : 0.35)).toFixed(2));
+  const cpuMultiWeight = Number(Math.max(0.05, cpuTotal - cpuSingleWeight).toFixed(2));
+
+  const recRam = options?.memoryGb ?? tierMap.ram;
+  const recVram = options?.vramGb ?? tierMap.vram;
+  const prefersNvme = options?.prefersNvme ?? (demandTier === 'heavy' || demandTier === 'extreme');
+  const requiresCuda =
+    options?.requiresCuda ??
+    (category === 'Machine Learning and AI' ||
+      category === 'Video Editing' ||
+      category === '3D Modelling and Rendering');
+
   return {
     id: `custom-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
     name: name.trim() || 'Custom Application',
     category,
     kind,
     developer: 'User Custom Entry',
-    description: `Custom ${category} profile (${demandTier} workload tier) configured by user.`,
+    description: `Custom ${category} profile (${demandTier} tier, ${Math.round(gpuWeight * 100)}% GPU / ${Math.round(cpuTotal * 100)}% CPU, ${recRam}GB RAM, ${recVram}GB VRAM).`,
     isCustom: true,
     requirements: {
       minCpuSingle: Math.round(tierMap.cpu * 0.65),
       minCpuMulti: Math.round(tierMap.cpu * 0.65),
       minGpuScore1080p: Math.round(tierMap.gpu * 0.55),
-      minRamGb: Math.max(8, Math.round(tierMap.ram * 0.5)),
-      minVramGb: Math.max(2, Math.round(tierMap.vram * 0.5)),
+      minRamGb: Math.max(4, Math.round(recRam * 0.5)),
+      minVramGb: Math.max(1, Math.round(recVram * 0.5)),
       minStorageGb: 25,
-      prefersNvme: demandTier === 'heavy' || demandTier === 'extreme',
+      prefersNvme,
       recommendedCpuSingle: tierMap.cpu,
       recommendedCpuMulti: tierMap.cpu,
       recommendedGpuScore1080p: tierMap.gpu,
-      recommendedRamGb: tierMap.ram,
-      recommendedVramGb: tierMap.vram,
+      recommendedRamGb: recRam,
+      recommendedVramGb: recVram,
     },
     workloadWeights: {
-      gpuWeight: kind === 'game' ? 0.65 : category === 'Machine Learning and AI' ? 0.78 : 0.45,
-      cpuSingleWeight:
-        category === 'Competitive Games' || category === 'FPS & Tactical Shooters' || category === 'Strategy & MOBA'
-          ? 0.45
-          : 0.25,
-      cpuMultiWeight: kind === 'pro' ? 0.35 : 0.1,
-      vramSensitivity: demandTier === 'extreme' ? 'extreme' : demandTier === 'heavy' ? 'high' : 'medium',
-      ramSensitivity: category === 'Programming and Development' ? 'extreme' : 'high',
-      storageSensitivity: demandTier === 'light' ? 'low' : 'high',
+      gpuWeight,
+      cpuSingleWeight,
+      cpuMultiWeight,
+      vramSensitivity: recVram >= 12 ? 'extreme' : recVram >= 8 ? 'high' : recVram >= 4 ? 'medium' : 'low',
+      ramSensitivity: recRam >= 32 ? 'extreme' : recRam >= 16 ? 'high' : 'medium',
+      storageSensitivity: prefersNvme ? 'high' : 'low',
       supportsDlss: kind === 'game',
       supportsFsr: kind === 'game',
       supportsXess: kind === 'game',
       supportsRayTracing: category === 'AAA Games' || category === '3D Modelling and Rendering',
-      supportsCudaAcceleration:
-        category === 'Machine Learning and AI' ||
-        category === 'Video Editing' ||
-        category === '3D Modelling and Rendering',
+      supportsCudaAcceleration: requiresCuda,
     },
     baselineFps1080pHigh: kind === 'game' ? tierMap.fps : undefined,
-    benchmarkSourceNote: `Heuristic custom profile (${demandTier} tier) — no external benchmark available.`,
+    benchmarkSourceNote: `User-specified custom workload (${Math.round(gpuWeight * 100)}% GPU, ${recRam}GB RAM, ${recVram}GB VRAM${requiresCuda ? ', CUDA' : ''}).`,
   };
 }

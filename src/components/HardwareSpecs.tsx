@@ -60,6 +60,7 @@ export const HardwareSpecs: React.FC<HardwareSpecsProps> = ({
           model: g.name,
           gpuClass: 'desktop_dedicated',
           vramGb: g.vramGb,
+          dedicatedVramGb: g.vramGb,
           benchmarkId: g.id,
           supportsDlss: g.supportsDlss,
           supportsFsr: g.supportsFsr,
@@ -81,6 +82,7 @@ export const HardwareSpecs: React.FC<HardwareSpecsProps> = ({
           model: g.name,
           gpuClass: 'laptop_dedicated',
           vramGb: g.vramGb,
+          dedicatedVramGb: g.vramGb,
           benchmarkId: g.id,
           supportsDlss: g.supportsDlss,
           supportsFsr: g.supportsFsr,
@@ -104,7 +106,8 @@ export const HardwareSpecs: React.FC<HardwareSpecsProps> = ({
           manufacturer: g.vendor,
           model: g.name,
           gpuClass: 'integrated',
-          vramGb: 2,
+          vramGb: 0,
+          dedicatedVramGb: 0,
           benchmarkId: g.id,
           supportsDlss: false,
           supportsFsr: g.supportsFsr,
@@ -156,6 +159,37 @@ export const HardwareSpecs: React.FC<HardwareSpecsProps> = ({
         provenance: { ...prev.provenance, cpu: 'manual' },
       }));
     }
+  };
+
+  const handleSelectDetectedGpu = (indexStr: string) => {
+    const idx = Number(indexStr);
+    const candidate = system.detectedGpus?.find((g) => g.index === idx);
+    if (!candidate) return;
+    const isIgpu = candidate.gpuClass === 'integrated';
+    onChangeSystem((prev) => ({
+      ...prev,
+      gpu: {
+        ...prev.gpu,
+        manufacturer: candidate.manufacturer,
+        model: candidate.model,
+        gpuClass: candidate.gpuClass ?? prev.gpu.gpuClass,
+        vramGb: isIgpu ? 0 : candidate.dedicatedVramGb,
+        dedicatedVramGb: isIgpu ? 0 : candidate.dedicatedVramGb,
+        benchmarkId: null,
+        supportsDlss: candidate.manufacturer === 'NVIDIA' && /rtx/i.test(candidate.model),
+        supportsCuda: candidate.manufacturer === 'NVIDIA',
+        supportsRayTracing: /rtx|rx 6\d00|rx 7\d00|arc/i.test(candidate.model),
+      },
+      laptop: {
+        ...prev.laptop,
+        gpuTempC: candidate.temperatureC ?? prev.laptop.gpuTempC,
+        gpuTgpWatts: candidate.powerLimitWatts ?? prev.laptop.gpuTgpWatts,
+      },
+      desktop: {
+        ...prev.desktop,
+        gpuTempC: candidate.temperatureC ?? prev.desktop.gpuTempC,
+      },
+    }));
   };
 
   return (
@@ -418,6 +452,25 @@ export const HardwareSpecs: React.FC<HardwareSpecsProps> = ({
           </label>
 
           <div className="grid grid-cols-2 gap-3 text-xs">
+            {system.detectedGpus && system.detectedGpus.length > 1 && (
+              <label className="block space-y-1 col-span-2">
+                <span className="text-amber-300 font-semibold">
+                  Multiple GPUs Detected ({system.detectedGpus.length}) — Select Target GPU
+                </span>
+                <select
+                  onChange={(e) => handleSelectDetectedGpu(e.target.value)}
+                  value={system.detectedGpus.find((g) => g.model === system.gpu.model)?.index ?? 0}
+                  className="w-full rounded-lg bg-slate-950 border border-amber-500/40 px-3 py-2 text-slate-100"
+                >
+                  {system.detectedGpus.map((g) => (
+                    <option key={g.index} value={g.index}>
+                      [{g.gpuClass === 'integrated' ? 'iGPU' : 'Dedicated GPU'}] {g.model}
+                      {g.dedicatedVramGb ? ` (${g.dedicatedVramGb} GB VRAM)` : g.gpuClass === 'integrated' ? ' (0 GB Dedicated / Shared RAM)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <label className="block space-y-1 col-span-2">
               <span className="text-slate-400">GPU Model String</span>
               <input
@@ -435,18 +488,27 @@ export const HardwareSpecs: React.FC<HardwareSpecsProps> = ({
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-slate-400">VRAM Capacity (GB)</span>
+              <span className="text-slate-400">
+                {system.gpu.gpuClass === 'integrated'
+                  ? 'Dedicated VRAM (0 GB • Uses Shared Sys RAM)'
+                  : 'Dedicated VRAM Capacity (GB)'}
+              </span>
               <input
                 type="number"
-                value={system.gpu.vramGb ?? ''}
+                value={system.gpu.gpuClass === 'integrated' ? 0 : (system.gpu.dedicatedVramGb ?? system.gpu.vramGb ?? '')}
+                disabled={system.gpu.gpuClass === 'integrated'}
                 onChange={(e) =>
                   onChangeSystem((p) => ({
                     ...p,
-                    gpu: { ...p.gpu, vramGb: e.target.value ? Number(e.target.value) : null },
+                    gpu: {
+                      ...p.gpu,
+                      vramGb: e.target.value ? Number(e.target.value) : null,
+                      dedicatedVramGb: e.target.value ? Number(e.target.value) : null,
+                    },
                   }))
                 }
                 placeholder="Unknown"
-                className="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-slate-100"
+                className="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-slate-100 disabled:opacity-60"
               />
             </label>
             <label className="block space-y-1">
@@ -606,7 +668,9 @@ export const HardwareSpecs: React.FC<HardwareSpecsProps> = ({
             />
           </label>
           <label className="block space-y-1">
-            <span className="text-slate-400">Refresh Rate (Hz)</span>
+            <span className="text-slate-400">
+              Refresh Rate (Hz){system.display.refreshRateEstimated ? ' • Estimated (Confirm Hz)' : ''}
+            </span>
             <input
               type="number"
               value={system.display.refreshRateHz ?? ''}

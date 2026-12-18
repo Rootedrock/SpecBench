@@ -1,5 +1,6 @@
 import React from 'react';
-import { Activity, AlertCircle, Cpu, Database, Gauge, ShieldCheck } from 'lucide-react';
+import { Activity, AlertCircle, Cpu, Database, ExternalLink, Gauge, ShieldCheck } from 'lucide-react';
+import { BENCHMARK_METHODOLOGY_SOURCES } from '../data/benchmarkObservations';
 import { getProfilesForDevice, runOptimizationAnalysis } from '../engine/recommendationEngine';
 import type { ApplicationEntry, OptimizationResult, SystemProfile } from '../types/smartspec';
 
@@ -56,9 +57,27 @@ export const PerformancePredictions: React.FC<PerformancePredictionsProps> = ({
       color: 'bg-emerald-400',
     },
     {
-      label: 'Estimated VRAM Requirement',
-      value: Math.min(100, Math.round((prediction.estimatedVramRequiredGb / Math.max(1, system.gpu.vramGb ?? 4)) * 100)),
-      display: `${prediction.estimatedVramRequiredGb} GB / ${system.gpu.vramGb ?? '?'} GB`,
+      label:
+        result.gpuClassUsed === 'integrated'
+          ? 'Est. Graphics Allocation (Shared System RAM)'
+          : 'Estimated VRAM Requirement',
+      value: Math.min(
+        100,
+        Math.round(
+          (prediction.estimatedVramRequiredGb /
+            Math.max(
+              1,
+              result.gpuClassUsed === 'integrated'
+                ? (system.gpu.sharedGpuMemoryGb ?? Math.max(2, (system.ram.totalGb ?? 8) * 0.5))
+                : (system.gpu.dedicatedVramGb ?? system.gpu.vramGb ?? 4)
+            )) *
+            100
+        )
+      ),
+      display:
+        result.gpuClassUsed === 'integrated'
+          ? `${prediction.estimatedVramRequiredGb} GB (from ${system.gpu.sharedGpuMemoryGb ?? 'Shared'} GB Sys RAM • 0 GB Dedicated VRAM)`
+          : `${prediction.estimatedVramRequiredGb} GB / ${system.gpu.dedicatedVramGb ?? system.gpu.vramGb ?? '?'} GB Dedicated`,
       color: 'bg-amber-400',
     },
   ];
@@ -243,6 +262,98 @@ export const PerformancePredictions: React.FC<PerformancePredictionsProps> = ({
             </div>
           </div>
         )}
+        {prediction.sharedMemoryNote && (
+          <div className="pt-2 border-t border-slate-800/80 text-xs text-sky-300">
+            <span className="font-semibold">iGPU Memory Note: </span>
+            {prediction.sharedMemoryNote}
+          </div>
+        )}
+      </div>
+
+      {/* Assumed Fields Disclosure (Fix #5) */}
+      {prediction.assumedFields && prediction.assumedFields.length > 0 && (
+        <div className="workbench-panel workbench-panel-amber rounded-2xl p-5 space-y-2">
+          <h3 className="text-sm font-semibold text-amber-300 flex items-center gap-2">
+            <AlertCircle className="h-4 w-4" /> Assumed / Missing Specifications ({prediction.assumedFields.length})
+          </h3>
+          <p className="text-xs text-slate-400">
+            Because browser telemetry could not read these hardware fields, SmartSpec used conservative defaults and lowered confidence:
+          </p>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1">
+            {prediction.assumedFields.map((af) => (
+              <div key={af.field} className="rounded-xl bg-slate-950/70 border border-slate-800 p-3 text-xs">
+                <div className="font-semibold text-amber-200">
+                  {af.field}: <span className="text-white">{af.assumedValue}</span>
+                </div>
+                <div className="text-slate-400 mt-0.5">{af.reason}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Traceable Empirical Benchmark Anchor (Fix #2) */}
+      {prediction.matchedObservation && (
+        <div className="workbench-panel rounded-2xl p-5 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+              <Database className="h-4 w-4 text-emerald-400" /> Traceable Benchmark Observation
+            </h3>
+            <a
+              href={prediction.matchedObservation.sourceUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 text-xs text-cyan-300 hover:text-cyan-200 underline"
+            >
+              {prediction.matchedObservation.sourceName} ({prediction.matchedObservation.benchmarkDate})
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+            <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-2.5">
+              <div className="text-slate-400">Measured Average / 1% Low</div>
+              <div className="text-white font-bold mt-0.5">
+                {prediction.matchedObservation.averageFps} FPS / {prediction.matchedObservation.onePercentLowFps} FPS
+              </div>
+            </div>
+            <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-2.5">
+              <div className="text-slate-400">Resolution & Preset</div>
+              <div className="text-slate-200 font-semibold mt-0.5">
+                {prediction.matchedObservation.resolution} • {prediction.matchedObservation.preset}
+              </div>
+            </div>
+            <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-2.5">
+              <div className="text-slate-400">Game & Driver Version</div>
+              <div className="text-slate-200 font-semibold mt-0.5">
+                {prediction.matchedObservation.gameVersion} / {prediction.matchedObservation.driverVersion}
+              </div>
+            </div>
+            <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-2.5">
+              <div className="text-slate-400">Test Rig</div>
+              <div className="text-slate-200 font-semibold mt-0.5 truncate" title={`${prediction.matchedObservation.testConfig.cpuModel} + ${prediction.matchedObservation.testConfig.gpuModel}`}>
+                {prediction.matchedObservation.testConfig.gpuModel}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Benchmark Methodology Sources */}
+      <div className="rounded-2xl bg-slate-950/60 border border-slate-800/80 p-4 text-[11px] text-slate-400 space-y-1.5">
+        <div className="font-semibold text-slate-300">Empirical Benchmark Methodology & Reference Sources:</div>
+        <div className="flex flex-wrap gap-3">
+          {BENCHMARK_METHODOLOGY_SOURCES.map((src) => (
+            <a
+              key={src.sourceName}
+              href={src.sourceUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="text-cyan-400 hover:underline inline-flex items-center gap-1"
+            >
+              {src.sourceName} <ExternalLink className="h-3 w-3" />
+            </a>
+          ))}
+        </div>
       </div>
     </div>
   );

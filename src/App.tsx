@@ -18,7 +18,7 @@ import { HardwareSpecs } from './components/HardwareSpecs';
 import { OptimizationHistory } from './components/OptimizationHistory';
 import { PerformancePredictions } from './components/PerformancePredictions';
 import { RecommendedSettings } from './components/RecommendedSettings';
-import { APPLICATIONS, createCustomApplication } from './data/applications';
+import { APPLICATIONS, createCustomApplication, type CustomWorkloadOptions } from './data/applications';
 import { createSampleProfile, detectBrowserHardware, parseImportedHardwareJson } from './engine/hardwareDetect';
 import { normalizeProfileForDevice, runOptimizationAnalysis } from './engine/recommendationEngine';
 import type {
@@ -154,10 +154,11 @@ export function App() {
   const handleCreateCustomApp = async (
     name: string,
     category: AppCategory,
-    demandTier: 'light' | 'moderate' | 'heavy' | 'extreme'
+    demandTier: 'light' | 'moderate' | 'heavy' | 'extreme',
+    options?: CustomWorkloadOptions
   ) => {
-    const draft = createCustomApplication(name, category, demandTier);
-    const created = await createCustomAppRemote(name, category, demandTier, draft);
+    const draft = createCustomApplication(name, category, demandTier, options);
+    const created = await createCustomAppRemote(name, category, demandTier, draft, options);
     setApplications((prev) => [created, ...prev.filter((a) => a.id !== created.id)]);
     setSelectedApp(created);
   };

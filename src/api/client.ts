@@ -4,6 +4,7 @@ import type {
   SavedConfiguration,
   SystemProfile,
 } from '../types/smartspec';
+import type { CustomWorkloadOptions } from '../data/applications';
 
 const STORAGE_PROFILES_KEY = 'smartspec_saved_profiles_v1';
 const STORAGE_HISTORY_KEY = 'smartspec_history_v1';
@@ -112,7 +113,8 @@ export async function createCustomAppRemote(
   name: string,
   category: ApplicationEntry['category'],
   demandTier: 'light' | 'moderate' | 'heavy' | 'extreme',
-  fallbackApp: ApplicationEntry
+  fallbackApp: ApplicationEntry,
+  options?: CustomWorkloadOptions
 ): Promise<ApplicationEntry> {
   const raw = localStorage.getItem(STORAGE_CUSTOM_APPS_KEY);
   const existing: ApplicationEntry[] = raw ? JSON.parse(raw) : [];
@@ -120,7 +122,7 @@ export async function createCustomAppRemote(
   try {
     return await fetchJson<ApplicationEntry>('/api/apps/custom', {
       method: 'POST',
-      body: JSON.stringify({ name, category, demandTier }),
+      body: JSON.stringify({ name, category, demandTier, options }),
     });
   } catch {
     return fallbackApp;

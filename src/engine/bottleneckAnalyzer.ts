@@ -11,9 +11,7 @@ function clampScore(val: number): number {
 }
 
 /**
- * Section 4: Intelligent Bottleneck Analysis
- * Evaluates CPU, GPU, VRAM, RAM, Storage, Thermal, and Power/Battery headroom
- * relative to the selected application's workload weights.
+ * Section 4 & Fix #6: Resolution-aware, RAM-bandwidth & iGPU-memory-aware Bottleneck Analysis.
  */
 export function analyzeBottlenecks(
   system: SystemProfile,
@@ -23,21 +21,40 @@ export function analyzeBottlenecks(
   const req = app.requirements;
   const w = app.workloadWeights;
 
-  // Component headroom scores (0-100; lower = more constrained)
+  const h = system.display.heightPx ?? 1080;
+  const resTier = h >= 2100 ? '4k' : h >= 1400 ? '1440p' : h <= 768 ? '720p' : '1080p';
+  const activeGpuScore =
+    resTier === '4k' ? hw.gpuScore4k : resTier === '1440p' ? hw.gpuScore1440p : hw.gpuScore1080p;
+
+  // Resolution increases GPU pixel shading load while CPU load remains largely resolution-invariant
+  const gpuResDemandMult =
+    resTier === '4k' ? 1.85 : resTier === '1440p' ? 1.32 : resTier === '720p' ? 0.78 : 1.0;
+
+  // RAM bandwidth affects CPU cache misses and iGPU shared textures
+  const bandwidthFactor =
+    system.ram.channelConfig === 'single' ? 0.86 : system.ram.channelConfig === 'quad' ? 1.05 : 1.0;
+
+  const cpuWeightTotal = Math.max(0.01, w.cpuSingleWeight + w.cpuMultiWeight);
   const cpuWeightedScore =
-    hw.cpuSingleScore * (w.cpuSingleWeight / Math.max(0.01, w.cpuSingleWeight + w.cpuMultiWeight)) +
-    hw.cpuMultiScore * (w.cpuMultiWeight / Math.max(0.01, w.cpuSingleWeight + w.cpuMultiWeight));
-  const cpuTarget =
-    req.recommendedCpuSingle * 0.55 + req.recommendedCpuMulti * 0.45;
+    (hw.cpuSingleScore * (w.cpuSingleWeight / cpuWeightTotal) +
+      hw.cpuMultiScore * (w.cpuMultiWeight / cpuWeightTotal)) *
+    bandwidthFactor;
+  const cpuTarget = req.recommendedCpuSingle * 0.55 + req.recommendedCpuMulti * 0.45;
   const cpuHeadroom = clampScore((cpuWeightedScore / Math.max(20, cpuTarget)) * 78);
 
-  const gpuHeadroom = clampScore((hw.gpuScore1080p / Math.max(15, req.recommendedGpuScore1080p)) * 78);
+  const gpuTargetAtRes = Math.max(15, req.recommendedGpuScore1080p * gpuResDemandMult);
+  const gpuHeadroom = clampScore((activeGpuScore / gpuTargetAtRes) * 78);
 
-  const vramRatio = hw.effectiveVramGb / Math.max(1, req.recommendedVramGb);
+  // Separate dedicated VRAM vs iGPU shared memory budget (Fix #4 & #6)
+  const vramTargetAtRes = req.recommendedVramGb * (resTier === '4k' ? 1.35 : resTier === '1440p' ? 1.15 : 1.0);
+  const vramRatio = hw.effectiveVramGb / Math.max(1, vramTargetAtRes);
   const vramPenalty = w.vramSensitivity === 'extreme' ? 0.85 : w.vramSensitivity === 'high' ? 0.92 : 1.05;
   const vramHeadroom = clampScore(vramRatio * 80 * vramPenalty);
 
-  const ramRatio = hw.totalRamGb / Math.max(4, req.recommendedRamGb);
+  // If iGPU shares system RAM, both game RAM AND texture budget compete for totalRamGb
+  const effectiveRamDemand =
+    hw.gpuClass === 'integrated' ? req.recommendedRamGb + Math.min(4, req.recommendedVramGb * 0.5) : req.recommendedRamGb;
+  const ramRatio = (hw.totalRamGb * bandwidthFactor) / Math.max(4, effectiveRamDemand);
   const ramPenalty = w.ramSensitivity === 'extreme' ? 0.84 : w.ramSensitivity === 'high' ? 0.92 : 1.05;
   const ramHeadroom = clampScore(ramRatio * 80 * ramPenalty);
 
@@ -49,20 +66,13 @@ export function analyzeBottlenecks(
   } else if (system.storage.type === 'NVMe SSD') {
     storageHeadroom = 95;
   } else {
-    storageHeadroom = 70; // unknown
+    storageHeadroom = 70;
   }
 
   const thermalHeadroom = clampScore(hw.thermalFactor * 92);
   const powerHeadroom = clampScore(hw.powerFactor * 95);
 
-  // Determine candidate bottlenecks weighted by severity & app sensitivity
-  const candidates: Array<{ type: BottleneckType; deficit: number; reason: string }> = [
-    {
-      type: 'Thermal / Power' as unknown as BottleneckType,
-      deficit: 0,
-      reason: '',
-    },
-  ].slice(0, 0);
+  const candidates: Array<{ type: BottleneckType; deficit: number; reason: string }> = [];
 
   if (thermalHeadroom < 72) {
     candidates.push({
@@ -86,11 +96,17 @@ export function analyzeBottlenecks(
     });
   }
 
-  if (vramHeadroom < 68 && (w.vramSensitivity === 'high' || w.vramSensitivity === 'extreme' || hw.effectiveVramGb < req.minVramGb)) {
+  if (
+    vramHeadroom < 68 &&
+    (w.vramSensitivity === 'high' || w.vramSensitivity === 'extreme' || hw.effectiveVramGb < req.minVramGb)
+  ) {
     candidates.push({
       type: 'VRAM Limited',
       deficit: (78 - vramHeadroom) * (w.vramSensitivity === 'extreme' ? 1.35 : 1.15),
-      reason: `${hw.effectiveVramGb} GB VRAM is tight against ${app.name}'s ${req.recommendedVramGb} GB recommended buffer, risking texture swap stutters or OOM.`,
+      reason:
+        hw.gpuClass === 'integrated'
+          ? `Integrated GPU has 0 GB dedicated VRAM (sharing ~${hw.sharedGpuMemoryGb} GB system RAM at lower DDR bandwidth) against ${req.recommendedVramGb} GB recommended VRAM.`
+          : `${hw.dedicatedVramGb} GB dedicated VRAM is tight against ${app.name}'s ${vramTargetAtRes.toFixed(1)} GB ${resTier} target, risking texture swap stutters.`,
     });
   }
 
@@ -98,11 +114,10 @@ export function analyzeBottlenecks(
     candidates.push({
       type: 'RAM Limited',
       deficit: (78 - ramHeadroom) * (w.ramSensitivity === 'extreme' ? 1.3 : 1.1),
-      reason: `${hw.totalRamGb} GB system RAM falls below ${req.recommendedRamGb} GB recommended for ${app.name}.`,
+      reason: `${hw.totalRamGb} GB (${system.ram.channelConfig}-channel) system RAM falls below ${effectiveRamDemand} GB needed for smooth ${app.name} operation.`,
     });
   }
 
-  // CPU vs GPU balance
   const gpuDemandGap = (80 - gpuHeadroom) * (0.6 + w.gpuWeight * 0.8);
   const cpuDemandGap = (80 - cpuHeadroom) * (0.6 + (w.cpuSingleWeight + w.cpuMultiWeight) * 0.8);
 
@@ -110,14 +125,14 @@ export function analyzeBottlenecks(
     candidates.push({
       type: 'GPU Bottlenecked',
       deficit: gpuDemandGap,
-      reason: `${app.name} is predominantly GPU-bound on this hardware (${hw.gpuClass.replace('_', ' ')}).`,
+      reason: `${app.name} at ${resTier} saturates GPU compute/shading (${hw.gpuClass.replace('_', ' ')}) before hitting CPU limits.`,
     });
   }
   if (cpuDemandGap > 10 && cpuDemandGap > gpuDemandGap - 4) {
     candidates.push({
       type: 'CPU Bottlenecked',
       deficit: cpuDemandGap,
-      reason: `${app.name} hits CPU ${w.cpuSingleWeight > w.cpuMultiWeight ? 'single-core' : 'multi-core'} throughput before saturating the GPU.`,
+      reason: `${app.name} at ${resTier} hits CPU ${w.cpuSingleWeight > w.cpuMultiWeight ? 'single-core' : 'multi-core'} dispatch limits before saturating the GPU.`,
     });
   }
 
@@ -126,7 +141,7 @@ export function analyzeBottlenecks(
   let primaryBottleneck: BottleneckType = 'Balanced';
   let secondaryBottleneck: BottleneckType | null = null;
   let severityScore = 18;
-  let explanation = `${system.cpu.model || 'CPU'} and ${system.gpu.model || 'GPU'} are well balanced for ${app.name} without severe memory or thermal bottlenecks.`;
+  let explanation = `${system.cpu.model || 'CPU'} and ${system.gpu.model || 'GPU'} are well balanced for ${app.name} at ${resTier}.`;
 
   if (candidates.length > 0 && candidates[0].deficit > 12) {
     primaryBottleneck = candidates[0].type;
@@ -140,22 +155,26 @@ export function analyzeBottlenecks(
     severityScore = Math.round(25 + Math.abs(cpuHeadroom - gpuHeadroom) * 0.8);
     explanation =
       primaryBottleneck === 'GPU Bottlenecked'
-        ? `Graphics subsystem reaches utilization limits before the CPU in ${app.name}.`
-        : `Processor reaches frame/task dispatch limits before the GPU is fully utilized.`;
+        ? `Graphics subsystem reaches utilization limits before the CPU at ${resTier} in ${app.name}.`
+        : `Processor reaches frame/task dispatch limits before the GPU is fully utilized at ${resTier}.`;
   }
 
   const mitigationSteps: string[] = [];
   if (primaryBottleneck === 'GPU Bottlenecked' || secondaryBottleneck === 'GPU Bottlenecked') {
-    mitigationSteps.push('Enable DLSS/FSR/XeSS upscaling and reduce Shadow/Volumetric/Ray Tracing presets first.');
+    mitigationSteps.push('Enable game-supported upscaling (DLSS/FSR/XeSS) and lower Shadow/Volumetric/Ray Tracing presets first.');
   }
   if (primaryBottleneck === 'CPU Bottlenecked' || secondaryBottleneck === 'CPU Bottlenecked') {
-    mitigationSteps.push('Close background browsers/overlays and lower CPU-heavy Crowd Density, Physics, or Render Distance.');
+    mitigationSteps.push('Close background browsers/overlays, lower Crowd Density/View Distance, and verify Dual-Channel XMP/EXPO.');
   }
   if (primaryBottleneck === 'VRAM Limited' || secondaryBottleneck === 'VRAM Limited') {
-    mitigationSteps.push('Drop Texture Quality one tier, disable Ray Tracing, and limit browser hardware-accelerated tabs.');
+    mitigationSteps.push(
+      hw.gpuClass === 'integrated'
+        ? 'Lower Texture Quality and Resolution Scale (720p/900p + FSR) so shared system RAM bandwidth is not saturated.'
+        : 'Drop Texture Quality one tier and disable Ray Tracing to keep asset pools inside dedicated VRAM.'
+    );
   }
   if (primaryBottleneck === 'RAM Limited' || secondaryBottleneck === 'RAM Limited') {
-    mitigationSteps.push('Free system RAM before launch (close background Electron/Docker apps) and verify dual-channel XMP/EXPO.');
+    mitigationSteps.push('Free system RAM before launch and upgrade to Dual-Channel 16 GB / 32 GB RAM.');
   }
   if (primaryBottleneck === 'Thermally Constrained') {
     mitigationSteps.push(
