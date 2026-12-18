@@ -63,7 +63,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <span className="text-base font-extrabold tracking-tight text-white">SmartSpec</span>
+                <span className="text-base font-extrabold tracking-tight text-white">SpecBench</span>
                 <span className="mono-telemetry text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                   WORKBENCH v1.0
                 </span>

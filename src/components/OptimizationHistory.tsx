@@ -38,7 +38,7 @@ export const OptimizationHistory: React.FC<OptimizationHistoryProps> = ({
   const [afterValue, setAfterValue] = useState<string>('82');
   const [beforeTemp, setBeforeTemp] = useState<string>('84');
   const [afterTemp, setAfterTemp] = useState<string>('74');
-  const [notes, setNotes] = useState<string>('Applied SmartSpec Balanced settings + FPS cap');
+  const [notes, setNotes] = useState<string>('Applied SpecBench Balanced settings + FPS cap');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

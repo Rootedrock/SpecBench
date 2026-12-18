@@ -1,20 +1,20 @@
-# SmartSpec — Hardware & Game Optimization Workbench
+# SpecBench — Hardware & Game Optimization Workbench
 
 > **Quick Access:**
 > - **Launch Public Web App:** https://rootedrock.github.io/smartspec/
 > - **Download Windows PC & Linux Desktop App:** https://github.com/Rootedrock/smartspec/releases
 > - **Build & Deploy Status (Actions):** https://github.com/Rootedrock/smartspec/actions
 
-SmartSpec analyzes **Desktop PCs**, **Laptops**, and **Integrated GPUs** using separate hardware benchmark datasets to recommend safe, tailored settings, bottleneck diagnostics, performance forecasts, and component purchase targets across **138+ games and creative/developer workloads**.
+SpecBench analyzes **Desktop PCs**, **Laptops**, and **Integrated GPUs** using separate hardware benchmark datasets to recommend safe, tailored settings, bottleneck diagnostics, performance forecasts, and component purchase targets across **138+ games and creative/developer workloads**.
 
-## Ways to Use SmartSpec
+## Ways to Use SpecBench
 
 ### 1. Public Web App (Zero Install)
 Open directly in any browser: **https://rootedrock.github.io/smartspec/** (browser hardware scan + manual hardware confirmation + local browser persistence).
-- Browser APIs intentionally restrict exact CPU model strings, physical VRAM, storage drive type, and laptop GPU TGP — SmartSpec **never fabricates hidden fields** and clearly prompts you to confirm missing specs or run the local desktop/OS agent.
+- Browser APIs intentionally restrict exact CPU model strings, physical VRAM, storage drive type, and laptop GPU TGP — SpecBench **never fabricates hidden fields** and clearly prompts you to confirm missing specs or run the local desktop/OS agent.
 
 ### 2. Desktop App for Windows PC & Linux (Full Native Hardware Detection)
-Running SmartSpec locally or via the packaged Electron desktop build unlocks the **Local OS Hardware Probe** (`lscpu`, `lspci`, `nvidia-smi`, SMBIOS chassis/battery/thermals on Linux; `Win32_VideoController` on Windows; `sysctl` on macOS) and SQLite persistence.
+Running SpecBench locally or via the packaged Electron desktop build unlocks the **Local OS Hardware Probe** (`lscpu`, `lspci`, `nvidia-smi`, SMBIOS chassis/battery/thermals on Linux; `Win32_VideoController` on Windows; `sysctl` on macOS) and SQLite persistence.
 
 - **Pre-built Installers:** Download Windows (`.exe` installer & portable) and Linux (`.AppImage` & `.deb`) builds from **[GitHub Releases](https://github.com/Rootedrock/smartspec/releases)** (or workflow artifacts in **[GitHub Actions](https://github.com/Rootedrock/smartspec/actions)**).
 - **Run from Source on Linux:**
@@ -38,5 +38,5 @@ npm run agent
 - **Hardware Purchase Blueprint:** Recommends exact Minimum Playable, Recommended Smooth, and Ultra CPU, RAM, and GPU targets tailored to Desktop vs Laptop.
 
 ## Privacy & Hardware Safety
-- **Read-Only Advisory Tool:** SmartSpec never automatically modifies OS registries, BIOS settings, overclock voltages, or game configuration files.
+- **Read-Only Advisory Tool:** SpecBench never automatically modifies OS registries, BIOS settings, overclock voltages, or game configuration files.
 - **Zero Public Secrets:** No API keys, credentials, or personal machine telemetry databases are stored in or published to this repository.

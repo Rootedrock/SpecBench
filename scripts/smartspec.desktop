@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=SmartSpec
+Name=SpecBench
 Comment=Hardware & Game Optimization Workbench
 Exec=bash -lc "cd $HOME/smartspec && ./scripts/launch-linux.sh"
 Terminal=true

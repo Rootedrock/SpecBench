@@ -23,7 +23,7 @@ function waitForServer(port, timeoutMs = 15000) {
       });
       req.on('error', () => {
         if (Date.now() - start > timeoutMs) {
-          reject(new Error('SmartSpec local server timed out starting.'));
+          reject(new Error('SpecBench local server timed out starting.'));
         } else {
           setTimeout(check, 200);
         }
@@ -55,8 +55,8 @@ function startLocalBackend() {
     stdio: 'pipe',
   });
 
-  serverProcess.stdout.on('data', (d) => console.log(`[SmartSpec API] ${d.toString().trim()}`));
-  serverProcess.stderr.on('data', (d) => console.error(`[SmartSpec API] ${d.toString().trim()}`));
+  serverProcess.stdout.on('data', (d) => console.log(`[SpecBench API] ${d.toString().trim()}`));
+  serverProcess.stderr.on('data', (d) => console.error(`[SpecBench API] ${d.toString().trim()}`));
 }
 
 async function createWindow() {
@@ -68,7 +68,7 @@ async function createWindow() {
     height: 880,
     minWidth: 1024,
     minHeight: 700,
-    title: 'SmartSpec — Hardware & Game Optimization Workbench',
+    title: 'SpecBench — Hardware & Game Optimization Workbench',
     backgroundColor: '#05070b',
     autoHideMenuBar: true,
     webPreferences: {
@@ -100,7 +100,7 @@ async function createWindow() {
 }
 
 app.whenReady().then(createWindow).catch((err) => {
-  console.error('Failed to launch SmartSpec Desktop:', err);
+  console.error('Failed to launch SpecBench Desktop:', err);
   app.quit();
 });
 

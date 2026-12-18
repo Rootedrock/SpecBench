@@ -10,18 +10,18 @@ if errorlevel 1 (
 )
 
 if not exist "node_modules" (
-  echo Installing SmartSpec dependencies...
+  echo Installing SpecBench dependencies...
   call npm install
 )
 
 if not exist "dist" (
-  echo Building SmartSpec frontend and local OS agent...
+  echo Building SpecBench frontend and local OS agent...
   call npm run build:all
 )
 
 set PORT=3001
 set NODE_ENV=production
-echo Starting SmartSpec on http://localhost:%PORT% ...
+echo Starting SpecBench on http://localhost:%PORT% ...
 start "" http://localhost:%PORT%
 node dist-server\server\index.js
 pause

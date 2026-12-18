@@ -43,7 +43,7 @@ app.use(
       if (!origin || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
         callback(null, true);
       } else {
-        callback(new Error('Origin not allowed by SmartSpec local CORS policy'));
+        callback(new Error('Origin not allowed by SpecBench local CORS policy'));
       }
     },
   })
@@ -51,7 +51,7 @@ app.use(
 app.use(express.json({ limit: '2mb' }));
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'SmartSpec API', timestamp: new Date().toISOString() });
+  res.json({ ok: true, service: 'SpecBench API', timestamp: new Date().toISOString() });
 });
 
 app.get('/api/system/detect', async (_req, res) => {
@@ -190,5 +190,5 @@ if (process.env.NODE_ENV === 'production' && existsSync(distDir)) {
 }
 
 app.listen(PORT, HOST, () => {
-  console.log(`SmartSpec API listening on http://${HOST}:${PORT}`);
+  console.log(`SpecBench API listening on http://${HOST}:${PORT}`);
 });

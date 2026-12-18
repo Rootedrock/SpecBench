@@ -28,7 +28,7 @@ async function main() {
   for (const src of BENCHMARK_METHODOLOGY_SOURCES) {
     try {
       const r = await fetch(src.sourceUrl, {
-        headers: { 'User-Agent': 'Mozilla/5.0 SmartSpec-Benchmark-Audit' },
+        headers: { 'User-Agent': 'Mozilla/5.0 SpecBench-Benchmark-Audit' },
         signal: AbortSignal.timeout(10000),
       });
       console.log(`  [${r.status}] ${src.sourceName} (${src.sourceUrl})`);
@@ -64,7 +64,7 @@ async function main() {
     if (!text) {
       try {
         const r = await fetch(obs.sourceUrl, {
-          headers: { 'User-Agent': 'Mozilla/5.0 SmartSpec-Benchmark-Audit' },
+          headers: { 'User-Agent': 'Mozilla/5.0 SpecBench-Benchmark-Audit' },
           signal: AbortSignal.timeout(12000),
         });
         if (r.status !== 200) {

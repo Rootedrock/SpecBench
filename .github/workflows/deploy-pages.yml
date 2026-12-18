@@ -1,4 +1,4 @@
-name: Deploy SmartSpec to GitHub Pages
+name: Deploy SpecBench to GitHub Pages
 
 on:
   push:

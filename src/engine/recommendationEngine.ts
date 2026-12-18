@@ -856,7 +856,7 @@ export function runOptimizationAnalysis(
   const systemGuidance: string[] = [...hw.notes];
   const manualApplyChecklist: string[] = [];
   const safetyNotes: string[] = [
-    'SmartSpec runs safely in read/advisory mode and NEVER modifies OS registry, BIOS, overclock voltages, or game config files automatically.',
+    'SpecBench runs safely in read/advisory mode and NEVER modifies OS registry, BIOS, overclock voltages, or game config files automatically.',
   ];
 
   if (hw.deviceCategory === 'laptop') {
@@ -885,7 +885,7 @@ export function runOptimizationAnalysis(
       safetyNotes.push(`PSU Check: ${system.desktop.psuWattage}W unit recorded. Do not raise GPU power limits above 100% without PSU headroom.`);
     }
     if (profileId === 'max_fps') {
-      safetyNotes.push('Overclocking Note: SmartSpec only shows informational OC headroom — never push voltage/clocks without stress-testing temps.');
+      safetyNotes.push('Overclocking Note: SpecBench only shows informational OC headroom — never push voltage/clocks without stress-testing temps.');
     }
   }
 

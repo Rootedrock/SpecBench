@@ -106,7 +106,7 @@ export function App() {
     } catch {
       setBackendOnline(false);
       setAgentNotes([
-        'Local System Agent API (/api/system/detect) is offline. Start the SmartSpec server (`npm run dev`) or run `npm run agent` in terminal.',
+        'Local System Agent API (/api/system/detect) is offline. Start the SpecBench server (`npm run dev`) or run `npm run agent` in terminal.',
       ]);
     } finally {
       setScanningMode('none');
@@ -120,7 +120,7 @@ export function App() {
       if (updated.deviceCategory) {
         setProfileId((prev) => normalizeProfileForDevice(prev, updated.deviceCategory!));
       }
-      setAgentNotes(['Imported local hardware report JSON directly into SmartSpec Web Workbench.']);
+      setAgentNotes(['Imported local hardware report JSON directly into SpecBench Web Workbench.']);
       return true;
     } catch {
       return false;

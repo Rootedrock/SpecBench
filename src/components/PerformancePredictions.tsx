@@ -281,7 +281,7 @@ export const PerformancePredictions: React.FC<PerformancePredictionsProps> = ({
             <AlertCircle className="h-4 w-4" /> Assumed / Missing Specifications ({prediction.assumedFields.length})
           </h3>
           <p className="text-xs text-slate-400">
-            Because browser telemetry could not read these hardware fields, SmartSpec used conservative defaults and lowered confidence:
+            Because browser telemetry could not read these hardware fields, SpecBench used conservative defaults and lowered confidence:
           </p>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1">
             {prediction.assumedFields.map((af) => (

@@ -19,7 +19,7 @@ export function validateHardwareProfile(system: SystemProfile): HardwareValidati
       field: 'deviceCategory',
       title: 'Confirm Desktop PC vs Laptop',
       message:
-        'Browser permissions cannot always distinguish a plugged-in Desktop PC from a Laptop. Select your device type so SmartSpec applies the correct benchmark dataset and power/thermal rules.',
+        'Browser permissions cannot always distinguish a plugged-in Desktop PC from a Laptop. Select your device type so SpecBench applies the correct benchmark dataset and power/thermal rules.',
       actionLabel: 'Set Device Type',
     });
   }
@@ -154,7 +154,7 @@ export function validateHardwareProfile(system: SystemProfile): HardwareValidati
         field: 'laptop.thermalThrottling',
         title: 'Severe Thermal Throttling Reported',
         message:
-          'SmartSpec will cap power/FPS targets and prioritize thermal safety until cooling or airflow is improved.',
+          'SpecBench will cap power/FPS targets and prioritize thermal safety until cooling or airflow is improved.',
       });
     }
   }

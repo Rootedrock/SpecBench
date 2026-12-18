@@ -70,7 +70,7 @@ export const RecommendedSettings: React.FC<RecommendedSettingsProps> = ({
 
   const handleCopyActionSheet = async () => {
     const lines = [
-      `# SmartSpec Optimization Sheet — ${selectedApp.name}`,
+      `# SpecBench Optimization Sheet — ${selectedApp.name}`,
       `Device: ${system.name} (${result.deviceCategoryUsed.toUpperCase()} / ${result.gpuClassUsed})`,
       `Profile: ${result.profileLabel}`,
       `Prediction: ${
@@ -122,7 +122,7 @@ export const RecommendedSettings: React.FC<RecommendedSettingsProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `smartspec-${selectedApp.id}-${result.profileId}.json`;
+    a.download = `specbench-${selectedApp.id}-${result.profileId}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -261,7 +261,7 @@ export const RecommendedSettings: React.FC<RecommendedSettingsProps> = ({
               <tr className="border-b border-slate-800 text-slate-400">
                 <th className="py-2.5 pr-4 font-medium">Setting</th>
                 <th className="py-2.5 px-3 font-medium">Baseline / Current</th>
-                <th className="py-2.5 px-3 font-semibold text-emerald-300">SmartSpec Recommended</th>
+                <th className="py-2.5 px-3 font-semibold text-emerald-300">SpecBench Recommended</th>
                 <th className="py-2.5 px-3 font-medium text-amber-300">Max FPS</th>
                 <th className="py-2.5 pl-3 font-medium text-sky-300">Max Quality</th>
               </tr>

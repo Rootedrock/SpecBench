@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * SmartSpec Standalone Local System Information Agent
+ * SpecBench Standalone Local System Information Agent
  * Read-only hardware & thermal probe for Desktop PCs and Laptops.
  * Never modifies OS settings or fabricates missing hardware data.
  */
