@@ -8,10 +8,41 @@ import type {
   BottleneckDetail,
   OptimizationProfileId,
   PerformancePrediction,
+  PresetTier,
   ResolutionTier,
   SystemProfile,
 } from '../types/smartspec.js';
 import type { EffectiveHardwareMetrics } from './hardwareScoring.js';
+
+export interface PredictionOptions {
+  /** Override preset tier to compare predictions under identical benchmark settings */
+  presetTier?: PresetTier;
+  /** Disable temporal upscaling (DLSS/FSR/XeSS) to evaluate native rendering */
+  disableUpscaling?: boolean;
+  /** Disable ray tracing */
+  disableRayTracing?: boolean;
+}
+
+const PRESET_GPU_SCALE: Record<PresetTier, number> = {
+  low: 1.28,
+  medium: 1.12,
+  high: 1.0,
+  ultra: 0.85,
+};
+
+const PRESET_CPU_SCALE: Record<PresetTier, number> = {
+  low: 1.08,
+  medium: 1.03,
+  high: 1.0,
+  ultra: 0.96,
+};
+
+const PRESET_VRAM_MULT: Record<PresetTier, number> = {
+  low: 0.78,
+  medium: 0.9,
+  high: 1.0,
+  ultra: 1.16,
+};
 
 function getResolutionTier(system: SystemProfile): ResolutionTier {
   const h = system.display.heightPx ?? 1080;
@@ -44,11 +75,24 @@ function getGameResolutionScale(app: ApplicationEntry, res: ResolutionTier): { p
 function getProfileTuning(
   profileId: OptimizationProfileId,
   app: ApplicationEntry,
-  gpuSupportsUpscaling: boolean
+  gpuSupportsUpscaling: boolean,
+  options?: PredictionOptions
 ): { gpuScale: number; cpuScale: number; vramMult: number; proMult: number } {
+  if (options?.presetTier && app.kind === 'game') {
+    const gameUpscale = !options.disableUpscaling && gpuSupportsUpscaling
+      ? (app.upscalerCompatibility?.typicalUpscaleGain ?? 1.22)
+      : 1.0;
+    return {
+      gpuScale: PRESET_GPU_SCALE[options.presetTier] * gameUpscale,
+      cpuScale: PRESET_CPU_SCALE[options.presetTier],
+      vramMult: PRESET_VRAM_MULT[options.presetTier],
+      proMult: 1.0,
+    };
+  }
+
   // Fix #1: Per-game upscaling improvement rather than universal 28%
-  const gameUpscale = app.upscalerCompatibility?.typicalUpscaleGain ?? 1.22;
-  const effectiveUpscale = gpuSupportsUpscaling ? gameUpscale : 1.0;
+  const gameUpscale = !options?.disableUpscaling ? (app.upscalerCompatibility?.typicalUpscaleGain ?? 1.22) : 1.0;
+  const effectiveUpscale = !options?.disableUpscaling && gpuSupportsUpscaling ? gameUpscale : 1.0;
 
   switch (profileId) {
     case 'max_fps':
@@ -158,7 +202,8 @@ export function predictPerformance(
   app: ApplicationEntry,
   hw: EffectiveHardwareMetrics,
   _bottleneck: BottleneckDetail,
-  profileId: OptimizationProfileId
+  profileId: OptimizationProfileId,
+  options?: PredictionOptions
 ): PerformancePrediction {
   const req = app.requirements;
   const w = app.workloadWeights;
@@ -210,7 +255,7 @@ export function predictPerformance(
     (system.gpu.supportsDlss && w.supportsDlss) ||
     (system.gpu.supportsFsr && w.supportsFsr) ||
     (system.gpu.supportsXess && w.supportsXess);
-  const tuning = getProfileTuning(profileId, app, gpuHasUpscaler);
+  const tuning = getProfileTuning(profileId, app, gpuHasUpscaler, options);
 
   // Calibrated Memory Footprint
   const baseRamFootprint =
@@ -245,11 +290,12 @@ export function predictPerformance(
     // Check Dataset 2 for a direct or nearby measured observation (Fix #1 & #2)
     const directObs = findCalibrationObservation(app.id, hw.matchedGpuId, resTier);
     const gameObsList = getCalibrationObservationsForGame(app.id);
+    const lowObsList = gameObsList.filter((o): o is typeof o & { onePercentLowFps: number } => o.onePercentLowFps !== null);
     const empiricalLowRatio =
-      directObs
+      directObs && directObs.onePercentLowFps !== null
         ? directObs.onePercentLowFps / Math.max(1, directObs.averageFps)
-        : gameObsList.length > 0
-          ? gameObsList.reduce((sum, o) => sum + o.onePercentLowFps / Math.max(1, o.averageFps), 0) / gameObsList.length
+        : lowObsList.length > 0
+          ? lowObsList.reduce((sum, o) => sum + o.onePercentLowFps / Math.max(1, o.averageFps), 0) / lowObsList.length
           : null;
 
     let gpuFps: number;
@@ -269,14 +315,17 @@ export function predictPerformance(
         }
       }
 
-      // Note: Dataset 2 records represent High Native (upscaling off); balanced/max_fps apply tuning deltas
-      const profileRelativeToHigh = profileId === 'max_quality' ? 0.88 : tuning.gpuScale;
-      gpuFps = directObs.averageFps * targetResRatio * tgpAdj * hw.thermalFactor * hw.powerFactor * profileRelativeToHigh;
+      const obsPresetRatio = PRESET_GPU_SCALE[directObs.presetTier] || 1.0;
+      const profileRelativeToObs = options?.presetTier
+        ? tuning.gpuScale / obsPresetRatio
+        : (profileId === 'max_quality' ? PRESET_GPU_SCALE.ultra / obsPresetRatio : tuning.gpuScale / obsPresetRatio);
+      gpuFps = directObs.averageFps * targetResRatio * tgpAdj * hw.thermalFactor * hw.powerFactor * profileRelativeToObs;
       if (hw.confidenceLevel === 'High') {
         source = 'Benchmark Dataset (Matched Measurement)';
       }
+      const lowTxt = directObs.onePercentLowFps !== null ? `${directObs.onePercentLowFps} 1% low` : directObs.minimumFps ? `${directObs.minimumFps} min` : '1% low N/A';
       confidenceReasons.push(
-        `Anchored to ${directObs.sourceName} (${directObs.gameVersion}, ${directObs.resolution} ${directObs.preset}: ${directObs.averageFps} avg / ${directObs.onePercentLowFps} 1% low).`
+        `Anchored to ${directObs.sourceName} (${directObs.resolution} ${directObs.preset}: ${directObs.averageFps} avg / ${lowTxt}).`
       );
     } else {
       gpuFps = baseFps * (activeGpuScore / 100) * pixelScale * tuning.gpuScale;
@@ -328,6 +377,7 @@ export function predictPerformance(
     const expectedCpuUtilization = Math.round(Math.min(98, capRatioCpu * 92 * capScaling));
 
     const spread = hw.confidenceLevel === 'High' ? 0.08 : hw.confidenceLevel === 'Medium' ? 0.14 : 0.22;
+    const uncertaintyPercent = Math.round(spread * 100);
     const estimatedFpsMin = Math.max(6, Math.round(avgFps * (1 - spread)));
     const estimatedFpsMax = app.engineFpsCap
       ? Math.min(app.engineFpsCap, Math.round(avgFps * (1 + spread)))
@@ -351,6 +401,8 @@ export function predictPerformance(
       estimatedFpsMax,
       estimatedFpsAvg: avgFps,
       estimated1PercentLow,
+      isEstimatedFps: true,
+      uncertaintyPercent,
       expectedGpuUtilization,
       expectedCpuUtilization,
       estimatedRamUsageGb,
@@ -364,7 +416,7 @@ export function predictPerformance(
       assumedFields: hw.assumedFields,
       matchedObservation: directObs ?? undefined,
       disclaimer:
-        'Modeled estimate derived from hardware benchmarks, resolution curves, memory budgets, and TGP/thermal constraints — never guaranteed as an exact FPS measurement.',
+        `Estimated FPS (±${uncertaintyPercent}% uncertainty window): modeled from benchmark tables, game resolution scaling, memory budgets, and TGP/thermal rules — not a guaranteed measurement.`,
     };
   }
 

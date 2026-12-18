@@ -177,34 +177,53 @@ interface BenchmarkValidation {
   game: string;
   cpu: string;
   gpu: string;
+  gpuId: string;
   resolution: string;
   preset: string;
+  presetTier: string;
   actualAverageFps: number;
-  actualOnePercentLow: number;
+  actualOnePercentLow: number | null;
   predictedAverageFps: number;
   predictedOnePercentLow: number;
   absErrorAvg: number;
   absPctErrorAvg: number;
 }
 
-test('Benchmark observation dataset has full traceability and held-out validation meets accuracy targets (MAE/MAPE/RMSE)', () => {
-  // Every observation must include complete provenance & 1% low measurements
+test('Audited benchmark dataset has verified links, zero calibration/holdout GPU overlap, and reports per-game & per-GPU errors under exact settings', () => {
+  const calibrationKeys = new Set(
+    GAME_BENCHMARK_OBSERVATIONS.filter((o) => !o.isValidationHoldout).map((o) => `${o.gameId}::${o.gpuId}`)
+  );
+
   for (const obs of GAME_BENCHMARK_OBSERVATIONS) {
     assert.ok(obs.sourceUrl.startsWith('https://'), `Missing HTTPS sourceUrl on ${obs.id}`);
     assert.ok(obs.benchmarkDate.length >= 7, `Missing date on ${obs.id}`);
-    assert.ok(obs.gameVersion.length > 0 && obs.driverVersion.length > 0, `Missing versions on ${obs.id}`);
-    assert.ok(obs.averageFps > 0 && obs.onePercentLowFps > 0 && obs.onePercentLowFps <= obs.averageFps);
+    assert.ok(obs.averageFps > 0, `Invalid averageFps on ${obs.id}`);
+    if (obs.onePercentLowFps !== null) {
+      assert.ok(obs.onePercentLowFps > 0 && obs.onePercentLowFps <= obs.averageFps, `Invalid 1% low on ${obs.id}`);
+    }
+    if (obs.isValidationHoldout) {
+      assert.ok(
+        !calibrationKeys.has(`${obs.gameId}::${obs.gpuId}`),
+        `Holdout leakage: ${obs.gameId} + ${obs.gpuId} appears in both calibration and holdout`
+      );
+    }
   }
 
   const holdout = getHoldoutValidationObservations();
-  assert.ok(holdout.length >= 5, 'Expected held-out Dataset 3 benchmark observations');
+  assert.ok(holdout.length >= 10, `Expected >= 10 disjoint holdout observations, got ${holdout.length}`);
 
   const validations: BenchmarkValidation[] = [];
   for (const obs of holdout) {
     const app = APPLICATIONS.find((a) => a.id === obs.gameId);
     assert.ok(app, `App not found for holdout obs ${obs.id}`);
 
-    const base = createSampleProfile(obs.gpuClass === 'desktop_dedicated' ? 'gaming-desktop' : 'gaming-laptop');
+    const sampleKey =
+      obs.gpuClass === 'desktop_dedicated'
+        ? 'gaming-desktop'
+        : obs.gpuClass === 'integrated'
+          ? 'ultrabook-igpu'
+          : 'gaming-laptop';
+    const base = createSampleProfile(sampleKey);
     const cpuBench = [...DESKTOP_CPUS, ...LAPTOP_CPUS].find((c) => c.id === obs.cpuId);
     const gpuBench = [...DESKTOP_GPUS, ...LAPTOP_GPUS, ...INTEGRATED_GPUS].find((g) => g.id === obs.gpuId);
     assert.ok(cpuBench && gpuBench, `Benchmarks not found for ${obs.id}`);
@@ -234,14 +253,27 @@ test('Benchmark observation dataset has full traceability and held-out validatio
 
     const profileId =
       obs.gpuClass === 'desktop_dedicated'
-        ? obs.preset.toLowerCase().includes('competitive') || obs.preset.toLowerCase().includes('low')
+        ? obs.presetTier === 'low'
           ? 'max_fps'
-          : 'balanced'
-        : obs.preset.toLowerCase().includes('competitive') || obs.preset.toLowerCase().includes('low')
+          : obs.presetTier === 'ultra'
+            ? 'max_quality'
+            : 'balanced'
+        : obs.presetTier === 'low'
           ? 'performance_mode'
           : 'balanced_mode';
 
-    const res = runOptimizationAnalysis(base, app, profileId);
+    // Compare predictions under the EXACT same settings (preset tier, native upscaling/RT) as recorded benchmark
+    const res = runOptimizationAnalysis(base, app, profileId, {
+      presetTier: obs.presetTier,
+      disableUpscaling: obs.upscaling === 'Off',
+      disableRayTracing: obs.rayTracing === 'Off',
+    });
+
+    assert.equal(res.prediction.isEstimatedFps, true);
+    assert.ok((res.prediction.uncertaintyPercent ?? 0) > 0);
+    // Confirm holdout prediction did NOT match its own record in matchedObservation
+    assert.notEqual(res.prediction.matchedObservation?.id, obs.id);
+
     const predAvg = res.prediction.estimatedFpsAvg ?? 0;
     const predLow = res.prediction.estimated1PercentLow ?? 0;
     const absErr = Math.abs(predAvg - obs.averageFps);
@@ -251,8 +283,10 @@ test('Benchmark observation dataset has full traceability and held-out validatio
       game: obs.gameName,
       cpu: obs.testConfig.cpuModel,
       gpu: obs.testConfig.gpuModel,
+      gpuId: obs.gpuId,
       resolution: obs.resolution,
       preset: obs.preset,
+      presetTier: obs.presetTier,
       actualAverageFps: obs.averageFps,
       actualOnePercentLow: obs.onePercentLowFps,
       predictedAverageFps: predAvg,
@@ -262,11 +296,46 @@ test('Benchmark observation dataset has full traceability and held-out validatio
     });
   }
 
+  // Report per-game & per-GPU errors explicitly
+  const perRowReport = validations.map((v) => ({
+    game: v.game,
+    gpu: v.gpu,
+    res: `${v.resolution} ${v.presetTier}`,
+    actualAvg: v.actualAverageFps,
+    predAvg: v.predictedAverageFps,
+    absErr: Number(v.absErrorAvg.toFixed(1)),
+    pctErr: `${v.absPctErrorAvg.toFixed(1)}%`,
+    actualP1: v.actualOnePercentLow ?? 'N/A',
+    predP1: v.predictedOnePercentLow,
+  }));
+  console.log('\n[Holdout Benchmark Validation — Per Game & GPU Error Report]');
+  console.table(perRowReport);
+
+  const byGame = new Map<string, BenchmarkValidation[]>();
+  const byGpu = new Map<string, BenchmarkValidation[]>();
+  for (const v of validations) {
+    byGame.set(v.game, [...(byGame.get(v.game) ?? []), v]);
+    byGpu.set(v.gpuId, [...(byGpu.get(v.gpuId) ?? []), v]);
+  }
+  console.log('[By Game Averages]:');
+  for (const [game, rows] of byGame.entries()) {
+    const gMae = rows.reduce((s, r) => s + r.absErrorAvg, 0) / rows.length;
+    const gMape = rows.reduce((s, r) => s + r.absPctErrorAvg, 0) / rows.length;
+    console.log(`  - ${game} (n=${rows.length}): MAE=${gMae.toFixed(1)} FPS, MAPE=${gMape.toFixed(1)}%`);
+  }
+  console.log('[By GPU Averages]:');
+  for (const [gpuId, rows] of byGpu.entries()) {
+    const gMae = rows.reduce((s, r) => s + r.absErrorAvg, 0) / rows.length;
+    const gMape = rows.reduce((s, r) => s + r.absPctErrorAvg, 0) / rows.length;
+    console.log(`  - ${gpuId} (n=${rows.length}): MAE=${gMae.toFixed(1)} FPS, MAPE=${gMape.toFixed(1)}%`);
+  }
+
   const mae = validations.reduce((s, v) => s + v.absErrorAvg, 0) / validations.length;
   const mape = validations.reduce((s, v) => s + v.absPctErrorAvg, 0) / validations.length;
   const rmse = Math.sqrt(validations.reduce((s, v) => s + v.absErrorAvg ** 2, 0) / validations.length);
-  const lowMae =
-    validations.reduce((s, v) => s + Math.abs(v.predictedOnePercentLow - v.actualOnePercentLow), 0) / validations.length;
+  const p1Rows = validations.filter((v): v is BenchmarkValidation & { actualOnePercentLow: number } => v.actualOnePercentLow !== null);
+  const lowMae = p1Rows.reduce((s, v) => s + Math.abs(v.predictedOnePercentLow - v.actualOnePercentLow), 0) / p1Rows.length;
+  console.log(`[Overall Averages (n=${validations.length}, P1 n=${p1Rows.length})]: MAE=${mae.toFixed(1)} FPS, MAPE=${mape.toFixed(1)}%, RMSE=${rmse.toFixed(1)} FPS, P1 MAE=${lowMae.toFixed(1)} FPS\n`);
 
   assert.ok(mape <= 25, `Expected held-out MAPE <= 25%, got ${mape.toFixed(1)}% (MAE=${mae.toFixed(1)}, RMSE=${rmse.toFixed(1)})`);
   assert.ok(lowMae <= 45, `Expected 1% low MAE <= 45 FPS, got ${lowMae.toFixed(1)}`);

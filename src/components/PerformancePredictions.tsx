@@ -102,6 +102,7 @@ export const PerformancePredictions: React.FC<PerformancePredictionsProps> = ({
             </span>
             <span className={`text-xs font-semibold px-2.5 py-0.5 rounded-full border ${confidenceStyle}`}>
               Confidence: {prediction.confidenceLevel}
+              {prediction.uncertaintyPercent !== undefined ? ` (±${prediction.uncertaintyPercent}% Uncertainty)` : ''}
             </span>
           </div>
           <p className="text-xs text-slate-400">{prediction.disclaimer}</p>
@@ -124,7 +125,7 @@ export const PerformancePredictions: React.FC<PerformancePredictionsProps> = ({
         <div className="workbench-panel workbench-panel-emerald rounded-2xl p-6 flex flex-col justify-between space-y-4">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-cyan-300 uppercase tracking-wider">
-              {prediction.workloadKind === 'game' ? 'Estimated Frame Rate' : 'Render / Compute Index'}
+              {prediction.workloadKind === 'game' ? 'Estimated FPS (Modeled)' : 'Estimated Render / Compute Index'}
             </span>
             <Gauge className="h-5 w-5 text-cyan-400" />
           </div>
@@ -133,16 +134,19 @@ export const PerformancePredictions: React.FC<PerformancePredictionsProps> = ({
             <div className="space-y-3">
               <div className="text-4xl font-extrabold text-white">
                 {prediction.estimatedFpsMin}–{prediction.estimatedFpsMax}{' '}
-                <span className="text-lg font-medium text-cyan-300">FPS</span>
+                <span className="text-lg font-medium text-cyan-300">Est. FPS</span>
+              </div>
+              <div className="text-[11px] text-amber-300/90">
+                ±{prediction.uncertaintyPercent ?? 14}% uncertainty range • {prediction.confidenceLevel} confidence
               </div>
               <div className="grid grid-cols-2 gap-3 text-xs pt-2 border-t border-slate-800">
                 <div>
-                  <div className="text-slate-400">Modeled Average</div>
-                  <div className="text-base font-bold text-slate-100">{prediction.estimatedFpsAvg} FPS</div>
+                  <div className="text-slate-400">Est. Average</div>
+                  <div className="text-base font-bold text-slate-100">~{prediction.estimatedFpsAvg} FPS</div>
                 </div>
                 <div>
                   <div className="text-slate-400">Est. 1% Low</div>
-                  <div className="text-base font-bold text-amber-300">{prediction.estimated1PercentLow} FPS</div>
+                  <div className="text-base font-bold text-amber-300">~{prediction.estimated1PercentLow} FPS</div>
                 </div>
               </div>
             </div>
@@ -311,9 +315,20 @@ export const PerformancePredictions: React.FC<PerformancePredictionsProps> = ({
           </div>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
             <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-2.5">
-              <div className="text-slate-400">Measured Average / 1% Low</div>
+              <div className="text-slate-400">
+                {prediction.matchedObservation.onePercentLowFps !== null
+                  ? 'Measured Average / 1% Low'
+                  : prediction.matchedObservation.minimumFps
+                    ? 'Measured Average / Min FPS'
+                    : 'Measured Average FPS'}
+              </div>
               <div className="text-white font-bold mt-0.5">
-                {prediction.matchedObservation.averageFps} FPS / {prediction.matchedObservation.onePercentLowFps} FPS
+                {prediction.matchedObservation.averageFps} FPS /{' '}
+                {prediction.matchedObservation.onePercentLowFps !== null
+                  ? `${prediction.matchedObservation.onePercentLowFps} P1`
+                  : prediction.matchedObservation.minimumFps
+                    ? `${prediction.matchedObservation.minimumFps} min`
+                    : '1% Low N/A'}
               </div>
             </div>
             <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-2.5">
@@ -325,7 +340,7 @@ export const PerformancePredictions: React.FC<PerformancePredictionsProps> = ({
             <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-2.5">
               <div className="text-slate-400">Game & Driver Version</div>
               <div className="text-slate-200 font-semibold mt-0.5">
-                {prediction.matchedObservation.gameVersion} / {prediction.matchedObservation.driverVersion}
+                {prediction.matchedObservation.gameVersion ?? 'Not specified'} / {prediction.matchedObservation.driverVersion ?? 'Not specified'}
               </div>
             </div>
             <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-2.5">
@@ -335,6 +350,11 @@ export const PerformancePredictions: React.FC<PerformancePredictionsProps> = ({
               </div>
             </div>
           </div>
+          {prediction.matchedObservation.verificationNotes && (
+            <div className="text-[11px] text-slate-400 pt-1">
+              Note: {prediction.matchedObservation.verificationNotes}
+            </div>
+          )}
         </div>
       )}
 

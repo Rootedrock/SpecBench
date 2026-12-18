@@ -176,6 +176,8 @@ export interface SystemProfile {
 
 export type ResolutionTier = '720p' | '1080p' | '1440p' | '4k';
 
+export type PresetTier = 'low' | 'medium' | 'high' | 'ultra';
+
 export interface GameBenchmarkObservation {
   id: string;
   gameId: string;
@@ -186,10 +188,12 @@ export interface GameBenchmarkObservation {
   laptopTgpWatts?: number;
   resolution: ResolutionTier;
   preset: string;
+  presetTier: PresetTier;
   upscaling: string;
   rayTracing: string;
   averageFps: number;
-  onePercentLowFps: number;
+  onePercentLowFps: number | null;
+  minimumFps?: number | null;
   testConfig: {
     cpuModel: string;
     gpuModel: string;
@@ -198,8 +202,10 @@ export interface GameBenchmarkObservation {
   sourceName: string;
   sourceUrl: string;
   benchmarkDate: string;
-  gameVersion: string;
-  driverVersion: string;
+  gameVersion: string | null;
+  driverVersion: string | null;
+  verificationStatus: 'verified_single_rig' | 'verified_table';
+  verificationNotes?: string;
   isValidationHoldout: boolean;
 }
 
@@ -444,6 +450,8 @@ export interface PerformancePrediction {
   estimatedFpsMax?: number;
   estimatedFpsAvg?: number;
   estimated1PercentLow?: number;
+  isEstimatedFps?: boolean;
+  uncertaintyPercent?: number;
   // Pro apps
   renderPerformanceTier?: string;
   relativeSpeedupLabel?: string;

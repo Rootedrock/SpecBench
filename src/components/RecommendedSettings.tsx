@@ -75,7 +75,7 @@ export const RecommendedSettings: React.FC<RecommendedSettingsProps> = ({
       `Profile: ${result.profileLabel}`,
       `Prediction: ${
         result.prediction.workloadKind === 'game'
-          ? `${result.prediction.estimatedFpsMin}-${result.prediction.estimatedFpsMax} FPS (${result.prediction.confidenceLevel} confidence)`
+          ? `Estimated ${result.prediction.estimatedFpsMin}-${result.prediction.estimatedFpsMax} FPS (±${result.prediction.uncertaintyPercent ?? 14}% uncertainty, ${result.prediction.confidenceLevel} confidence)`
           : `${result.prediction.estimatedRenderIndex}/100 (${result.prediction.renderPerformanceTier})`
       }`,
       `Bottleneck: ${result.bottleneck.primaryBottleneck}`,

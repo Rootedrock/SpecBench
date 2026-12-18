@@ -550,16 +550,16 @@ export const DeviceOverview: React.FC<DeviceOverviewProps> = ({
           className="workbench-panel rounded-2xl p-5 cursor-pointer hover:border-emerald-500/50 transition"
         >
           <div className="mono-telemetry text-[11px] text-emerald-400 uppercase tracking-wider">
-            {prediction.workloadKind === 'game' ? 'Modeled FPS Window' : 'Workload Capability'}
+            {prediction.workloadKind === 'game' ? 'Estimated FPS Range (Modeled)' : 'Estimated Workload Capability'}
           </div>
           <div className="mt-2 text-3xl font-extrabold text-white mono-telemetry">
             {prediction.workloadKind === 'game'
-              ? `${prediction.estimatedFpsMin}–${prediction.estimatedFpsMax} FPS`
+              ? `${prediction.estimatedFpsMin}–${prediction.estimatedFpsMax} Est. FPS`
               : `${prediction.estimatedRenderIndex}/100`}
           </div>
           <div className="mt-1 text-xs text-slate-400">
             {prediction.workloadKind === 'game'
-              ? `Avg ~${prediction.estimatedFpsAvg} FPS • 1% Low ~${prediction.estimated1PercentLow} FPS`
+              ? `Est. Avg ~${prediction.estimatedFpsAvg} • Est. 1% Low ~${prediction.estimated1PercentLow} (±${prediction.uncertaintyPercent ?? 14}% uncertainty)`
               : prediction.renderPerformanceTier}
           </div>
         </div>

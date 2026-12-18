@@ -21,7 +21,7 @@ import type {
 } from '../types/smartspec.js';
 import { analyzeBottlenecks } from './bottleneckAnalyzer.js';
 import { computeEffectiveHardware, type EffectiveHardwareMetrics } from './hardwareScoring.js';
-import { predictPerformance } from './predictionEngine.js';
+import { predictPerformance, type PredictionOptions } from './predictionEngine.js';
 import { validateHardwareProfile } from './validation.js';
 
 export function getProfilesForDevice(category: DeviceCategory): Array<{
@@ -836,7 +836,8 @@ function buildPurchaseGuide(
 export function runOptimizationAnalysis(
   system: SystemProfile,
   app: ApplicationEntry,
-  requestedProfileId: OptimizationProfileId
+  requestedProfileId: OptimizationProfileId,
+  predictionOptions?: PredictionOptions
 ): OptimizationResult {
   const hw = computeEffectiveHardware(system, requestedProfileId);
   const profileId = normalizeProfileForDevice(requestedProfileId, hw.deviceCategory);
@@ -845,7 +846,7 @@ export function runOptimizationAnalysis(
 
   const validation = validateHardwareProfile(system);
   const bottleneck = analyzeBottlenecks(system, app, hw);
-  const prediction = predictPerformance(system, app, hw, bottleneck, profileId);
+  const prediction = predictPerformance(system, app, hw, bottleneck, profileId, predictionOptions);
 
   const built =
     app.kind === 'game'

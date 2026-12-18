@@ -418,8 +418,8 @@ const GAMES: ApplicationEntry[] = [
     minCpu: 65, minGpu: 24, minRam: 8, minVram: 4, minStorage: 85,
     recCpu: 118, recGpu: 75, recRam: 16, recVram: 6,
     prefersNvme: true, fsr: true, gpuWeight: 0.44, cpuSingleWeight: 0.44, cpuMultiWeight: 0.12,
-    fps1080pHigh: 215,
-    resolutionScaling: { '720p': 1.18, '1080p': 1.0, '1440p': 0.78, '4k': 0.48 },
+    fps1080pHigh: 165,
+    resolutionScaling: { '720p': 1.18, '1080p': 1.0, '1440p': 0.72, '4k': 0.42 },
     upscalerCompatibility: {
       dlssVersion: null,
       fsrVersion: 'FSR 1.0 (Disabled recommended for clarity)',
