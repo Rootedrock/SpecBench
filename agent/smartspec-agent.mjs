@@ -34,7 +34,7 @@ async function main() {
   const freeRamGb = Number((os.freemem() / 1024 ** 3).toFixed(1));
 
   const report = {
-    agent: 'smartspec-agent/1.0',
+    agent: 'specbench-agent/1.0',
     platform: os.platform(),
     arch: os.arch(),
     hostname: os.hostname(),

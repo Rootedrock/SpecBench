@@ -1,22 +1,22 @@
 # SpecBench — Hardware & Game Optimization Workbench
 
 > **Quick Access:**
-> - **Launch Public Web App:** https://rootedrock.github.io/smartspec/
-> - **Download Windows PC & Linux Desktop App:** https://github.com/Rootedrock/smartspec/releases
-> - **Build & Deploy Status (Actions):** https://github.com/Rootedrock/smartspec/actions
+> - **Launch Public Web App:** https://rootedrock.github.io/SpecBench/
+> - **Download Windows PC & Linux Desktop App:** https://github.com/Rootedrock/SpecBench/releases
+> - **Build & Deploy Status (Actions):** https://github.com/Rootedrock/SpecBench/actions
 
 SpecBench analyzes **Desktop PCs**, **Laptops**, and **Integrated GPUs** using separate hardware benchmark datasets to recommend safe, tailored settings, bottleneck diagnostics, performance forecasts, and component purchase targets across **138+ games and creative/developer workloads**.
 
 ## Ways to Use SpecBench
 
 ### 1. Public Web App (Zero Install)
-Open directly in any browser: **https://rootedrock.github.io/smartspec/** (browser hardware scan + manual hardware confirmation + local browser persistence).
+Open directly in any browser: **https://rootedrock.github.io/SpecBench/** (browser hardware scan + manual hardware confirmation + local browser persistence).
 - Browser APIs intentionally restrict exact CPU model strings, physical VRAM, storage drive type, and laptop GPU TGP — SpecBench **never fabricates hidden fields** and clearly prompts you to confirm missing specs or run the local desktop/OS agent.
 
 ### 2. Desktop App for Windows PC & Linux (Full Native Hardware Detection)
 Running SpecBench locally or via the packaged Electron desktop build unlocks the **Local OS Hardware Probe** (`lscpu`, `lspci`, `nvidia-smi`, SMBIOS chassis/battery/thermals on Linux; `Win32_VideoController` on Windows; `sysctl` on macOS) and SQLite persistence.
 
-- **Pre-built Installers:** Download Windows (`.exe` installer & portable) and Linux (`.AppImage` & `.deb`) builds from **[GitHub Releases](https://github.com/Rootedrock/smartspec/releases)** (or workflow artifacts in **[GitHub Actions](https://github.com/Rootedrock/smartspec/actions)**).
+- **Pre-built Installers:** Download Windows (`.exe` installer & portable) and Linux (`.AppImage` & `.deb`) builds from **[GitHub Releases](https://github.com/Rootedrock/SpecBench/releases)** (or workflow artifacts in **[GitHub Actions](https://github.com/Rootedrock/SpecBench/actions)**).
 - **Run from Source on Linux:**
   ```bash
   chmod +x scripts/launch-linux.sh

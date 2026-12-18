@@ -240,7 +240,7 @@ export const DeviceOverview: React.FC<DeviceOverviewProps> = ({
             )}
 
             <a
-              href="https://github.com/Rootedrock/smartspec/releases"
+              href="https://github.com/Rootedrock/SpecBench/releases"
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 font-semibold text-xs transition"
