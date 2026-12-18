@@ -82,8 +82,9 @@ function getProfileTuning(
     const gameUpscale = !options.disableUpscaling && gpuSupportsUpscaling
       ? (app.upscalerCompatibility?.typicalUpscaleGain ?? 1.22)
       : 1.0;
+    const presetFactor = app.presetScale?.[options.presetTier] ?? PRESET_GPU_SCALE[options.presetTier];
     return {
-      gpuScale: PRESET_GPU_SCALE[options.presetTier] * gameUpscale,
+      gpuScale: presetFactor * gameUpscale,
       cpuScale: PRESET_CPU_SCALE[options.presetTier],
       vramMult: PRESET_VRAM_MULT[options.presetTier],
       proMult: 1.0,
@@ -315,10 +316,11 @@ export function predictPerformance(
         }
       }
 
-      const obsPresetRatio = PRESET_GPU_SCALE[directObs.presetTier] || 1.0;
+      const obsPresetRatio = app.presetScale?.[directObs.presetTier] ?? PRESET_GPU_SCALE[directObs.presetTier] ?? 1.0;
+      const qualityFactor = app.presetScale?.ultra ?? PRESET_GPU_SCALE.ultra;
       const profileRelativeToObs = options?.presetTier
         ? tuning.gpuScale / obsPresetRatio
-        : (profileId === 'max_quality' ? PRESET_GPU_SCALE.ultra / obsPresetRatio : tuning.gpuScale / obsPresetRatio);
+        : (profileId === 'max_quality' ? qualityFactor / obsPresetRatio : tuning.gpuScale / obsPresetRatio);
       gpuFps = directObs.averageFps * targetResRatio * tgpAdj * hw.thermalFactor * hw.powerFactor * profileRelativeToObs;
       if (hw.confidenceLevel === 'High') {
         source = 'Benchmark Dataset (Matched Measurement)';

@@ -1,4 +1,4 @@
-import type { AppCategory, ApplicationEntry, ResolutionTier, WorkloadKind } from '../types/smartspec.js';
+import type { AppCategory, ApplicationEntry, PresetTier, ResolutionTier, WorkloadKind } from '../types/smartspec.js';
 
 export const APP_CATEGORIES: AppCategory[] = [
   'AAA Games',
@@ -73,6 +73,7 @@ interface GameSpecInput {
   fps1080pHigh: number;
   engineFpsCap?: number;
   resolutionScaling?: Partial<Record<ResolutionTier, number>>;
+  presetScale?: Partial<Record<PresetTier, number>>;
   upscalerCompatibility?: ApplicationEntry['upscalerCompatibility'];
   gameSpecificTuning?: ApplicationEntry['gameSpecificTuning'];
   note: string;
@@ -120,6 +121,7 @@ function game(g: GameSpecInput): ApplicationEntry {
     baselineFps1080pHigh: g.fps1080pHigh,
     engineFpsCap: g.engineFpsCap,
     resolutionScaling: g.resolutionScaling,
+    presetScale: g.presetScale,
     upscalerCompatibility: g.upscalerCompatibility ?? {
       dlssVersion: g.dlss ? 'DLSS 2/3' : null,
       fsrVersion: g.fsr ? 'FSR 2/3' : null,
@@ -182,8 +184,9 @@ const GAMES: ApplicationEntry[] = [
     minCpu: 75, minGpu: 62, minRam: 16, minVram: 6, minStorage: 130,
     recCpu: 108, recGpu: 115, recRam: 16, recVram: 8,
     prefersNvme: true, dlss: true, fsr: true, xess: true, rt: true, gpuWeight: 0.8, cpuSingleWeight: 0.12, cpuMultiWeight: 0.08,
-    fps1080pHigh: 64,
-    resolutionScaling: { '720p': 1.34, '1080p': 1.0, '1440p': 0.71, '4k': 0.41 },
+    fps1080pHigh: 45,
+    resolutionScaling: { '720p': 1.32, '1080p': 1.0, '1440p': 0.77, '4k': 0.46 },
+    presetScale: { low: 1.72, medium: 1.3, high: 1.0, ultra: 0.54 },
     upscalerCompatibility: {
       dlssVersion: 'DLSS 3.7 (SR + Frame Gen)',
       fsrVersion: 'FSR 3.0 (SR + Frame Gen)',

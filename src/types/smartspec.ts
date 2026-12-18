@@ -200,6 +200,7 @@ export interface GameBenchmarkObservation {
     ramConfig: string;
   };
   sourceName: string;
+  sourceSuite: string;
   sourceUrl: string;
   benchmarkDate: string;
   gameVersion: string | null;
@@ -211,6 +212,7 @@ export interface GameBenchmarkObservation {
 
 export interface BenchmarkSourceMeta {
   sourceName: string;
+  sourceSuite: string;
   sourceUrl: string;
   verifiedDate: string;
   notes?: string;
@@ -349,6 +351,7 @@ export interface ApplicationEntry {
   engineFpsCap?: number;
   // Game-specific resolution scaling & upscaling compatibility (Fixes #1, #8, #11)
   resolutionScaling?: Partial<Record<ResolutionTier, number>>;
+  presetScale?: Partial<Record<PresetTier, number>>;
   upscalerCompatibility?: {
     dlssVersion?: string | null;
     fsrVersion?: string | null;

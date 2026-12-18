@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { APP_CATEGORIES, APPLICATIONS, createCustomApplication } from '../src/data/applications';
-import { GAME_BENCHMARK_OBSERVATIONS, getHoldoutValidationObservations } from '../src/data/benchmarkObservations';
+import {
+  CALIBRATION_OBSERVATIONS,
+  GAME_BENCHMARK_OBSERVATIONS,
+  HOLDOUT_VALIDATION_OBSERVATIONS,
+  getHoldoutValidationObservations,
+} from '../src/data/benchmarkObservations';
 import {
   DESKTOP_CPUS,
   DESKTOP_GPUS,
@@ -178,6 +183,7 @@ interface BenchmarkValidation {
   cpu: string;
   gpu: string;
   gpuId: string;
+  sourceSuite: string;
   resolution: string;
   preset: string;
   presetTier: string;
@@ -189,9 +195,10 @@ interface BenchmarkValidation {
   absPctErrorAvg: number;
 }
 
-test('Audited benchmark dataset has verified links, zero calibration/holdout GPU overlap, and reports per-game & per-GPU errors under exact settings', () => {
+test('Audited benchmark dataset separates calibration/holdout sources and reports per-game, per-GPU & per-suite errors under exact settings', () => {
+  assert.equal(CALIBRATION_OBSERVATIONS.length + HOLDOUT_VALIDATION_OBSERVATIONS.length, GAME_BENCHMARK_OBSERVATIONS.length);
   const calibrationKeys = new Set(
-    GAME_BENCHMARK_OBSERVATIONS.filter((o) => !o.isValidationHoldout).map((o) => `${o.gameId}::${o.gpuId}`)
+    CALIBRATION_OBSERVATIONS.map((o) => `${o.gameId}::${o.gpuId}`)
   );
 
   for (const obs of GAME_BENCHMARK_OBSERVATIONS) {
@@ -284,6 +291,7 @@ test('Audited benchmark dataset has verified links, zero calibration/holdout GPU
       cpu: obs.testConfig.cpuModel,
       gpu: obs.testConfig.gpuModel,
       gpuId: obs.gpuId,
+      sourceSuite: obs.sourceSuite,
       resolution: obs.resolution,
       preset: obs.preset,
       presetTier: obs.presetTier,
@@ -296,10 +304,11 @@ test('Audited benchmark dataset has verified links, zero calibration/holdout GPU
     });
   }
 
-  // Report per-game & per-GPU errors explicitly
+  // Report per-game, per-GPU, and per-source-suite errors explicitly
   const perRowReport = validations.map((v) => ({
     game: v.game,
     gpu: v.gpu,
+    suite: v.sourceSuite,
     res: `${v.resolution} ${v.presetTier}`,
     actualAvg: v.actualAverageFps,
     predAvg: v.predictedAverageFps,
@@ -308,14 +317,16 @@ test('Audited benchmark dataset has verified links, zero calibration/holdout GPU
     actualP1: v.actualOnePercentLow ?? 'N/A',
     predP1: v.predictedOnePercentLow,
   }));
-  console.log('\n[Holdout Benchmark Validation — Per Game & GPU Error Report]');
+  console.log('\n[Holdout Benchmark Validation — Per Game, GPU & Source Suite Error Report]');
   console.table(perRowReport);
 
   const byGame = new Map<string, BenchmarkValidation[]>();
   const byGpu = new Map<string, BenchmarkValidation[]>();
+  const bySuite = new Map<string, BenchmarkValidation[]>();
   for (const v of validations) {
     byGame.set(v.game, [...(byGame.get(v.game) ?? []), v]);
     byGpu.set(v.gpuId, [...(byGpu.get(v.gpuId) ?? []), v]);
+    bySuite.set(v.sourceSuite, [...(bySuite.get(v.sourceSuite) ?? []), v]);
   }
   console.log('[By Game Averages]:');
   for (const [game, rows] of byGame.entries()) {
@@ -328,6 +339,12 @@ test('Audited benchmark dataset has verified links, zero calibration/holdout GPU
     const gMae = rows.reduce((s, r) => s + r.absErrorAvg, 0) / rows.length;
     const gMape = rows.reduce((s, r) => s + r.absPctErrorAvg, 0) / rows.length;
     console.log(`  - ${gpuId} (n=${rows.length}): MAE=${gMae.toFixed(1)} FPS, MAPE=${gMape.toFixed(1)}%`);
+  }
+  console.log('[By Source Suite Averages]:');
+  for (const [suite, rows] of bySuite.entries()) {
+    const sMae = rows.reduce((s, r) => s + r.absErrorAvg, 0) / rows.length;
+    const sMape = rows.reduce((s, r) => s + r.absPctErrorAvg, 0) / rows.length;
+    console.log(`  - ${suite} (n=${rows.length}): MAE=${sMae.toFixed(1)} FPS, MAPE=${sMape.toFixed(1)}%`);
   }
 
   const mae = validations.reduce((s, v) => s + v.absErrorAvg, 0) / validations.length;

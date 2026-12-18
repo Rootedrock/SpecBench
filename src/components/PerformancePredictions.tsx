@@ -173,7 +173,7 @@ export const PerformancePredictions: React.FC<PerformancePredictionsProps> = ({
             <h3 className="text-sm font-semibold text-white flex items-center gap-2">
               <Activity className="h-4 w-4 text-violet-400" />
               {prediction.workloadKind === 'game'
-                ? 'Estimated FPS Across Profiles (with 1% Low & Range)'
+                ? 'Estimated FPS Across Profiles (Modeled — Not Guaranteed)'
                 : 'Estimated Workload Index Across Profiles'}
             </h3>
             <span className="text-[11px] text-slate-400">
@@ -309,7 +309,7 @@ export const PerformancePredictions: React.FC<PerformancePredictionsProps> = ({
               rel="noreferrer"
               className="inline-flex items-center gap-1.5 text-xs text-cyan-300 hover:text-cyan-200 underline"
             >
-              {prediction.matchedObservation.sourceName} ({prediction.matchedObservation.benchmarkDate})
+              [{prediction.matchedObservation.sourceSuite}] {prediction.matchedObservation.sourceName} ({prediction.matchedObservation.benchmarkDate})
               <ExternalLink className="h-3.5 w-3.5" />
             </a>
           </div>
@@ -361,6 +361,9 @@ export const PerformancePredictions: React.FC<PerformancePredictionsProps> = ({
       {/* Benchmark Methodology Sources */}
       <div className="rounded-2xl bg-slate-950/60 border border-slate-800/80 p-4 text-[11px] text-slate-400 space-y-1.5">
         <div className="font-semibold text-slate-300">Empirical Benchmark Methodology & Reference Sources:</div>
+        <p className="text-[11px] text-slate-500">
+          Validation checks confirm agreement against specific audited benchmark records and do not guarantee exact FPS on every PC/laptop or game patch.
+        </p>
         <div className="flex flex-wrap gap-3">
           {BENCHMARK_METHODOLOGY_SOURCES.map((src) => (
             <a

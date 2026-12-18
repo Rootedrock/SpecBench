@@ -16,6 +16,7 @@
     "build:all": "npm run build && npm run build:server",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
     "test": "tsx --test tests/engine.test.ts",
+    "audit:benchmarks": "tsx scripts/audit-benchmarks.ts",
     "start": "NODE_ENV=production node dist-server/server/index.js",
     "agent": "node agent/smartspec-agent.mjs",
     "desktop:linux": "npm run build:all && npx electron-builder --linux AppImage deb --publish never",
