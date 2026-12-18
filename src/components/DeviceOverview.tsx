@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -14,15 +14,17 @@ import {
   Sparkles,
   Terminal,
 } from 'lucide-react';
-import {
-  DESKTOP_CPUS,
-  DESKTOP_GPUS,
-  INTEGRATED_GPUS,
-  LAPTOP_CPUS,
-  LAPTOP_GPUS,
-} from '../data/benchmarks';
 import type { ApplicationEntry, OptimizationResult, SystemProfile } from '../types/smartspec';
 import type { NavSection } from './CommandDeck';
+import { HardwareSearchInput } from './HardwareSearchInput';
+import {
+  applyCustomCpuModel,
+  applyCustomGpuModel,
+  applySearchOptionCpu,
+  applySearchOptionGpu,
+  buildCpuSearchGroups,
+  buildGpuSearchGroups,
+} from './hardwareOptionHelpers';
 import { HardwareTopology } from './HardwareTopology';
 
 interface DeviceOverviewProps {
@@ -69,6 +71,8 @@ export const DeviceOverview: React.FC<DeviceOverviewProps> = ({
   const [copiedCmd, setCopiedCmd] = useState<'win' | 'linux' | null>(null);
 
   const isLaptop = system.deviceCategory === 'laptop';
+  const cpuGroups = useMemo(() => buildCpuSearchGroups(isLaptop), [isLaptop]);
+  const gpuGroups = useMemo(() => buildGpuSearchGroups(isLaptop), [isLaptop]);
 
   const handleCopyCmd = async (kind: 'win' | 'linux') => {
     try {
@@ -90,99 +94,6 @@ export const DeviceOverview: React.FC<DeviceOverviewProps> = ({
       setShowCliImport(false);
     } else {
       setImportError('Invalid JSON format. Copy the exact JSON output from the command above.');
-    }
-  };
-
-  const handleQuickCpu = (cpuId: string) => {
-    const cpu = [...LAPTOP_CPUS, ...DESKTOP_CPUS].find((c) => c.id === cpuId);
-    if (!cpu) return;
-    const isLapCpu = 'baseTdpWatts' in cpu;
-    onChangeSystem((prev) => ({
-      ...prev,
-      deviceCategory: prev.deviceCategory ?? (isLapCpu ? 'laptop' : 'desktop'),
-      cpu: {
-        manufacturer: cpu.vendor,
-        model: cpu.name,
-        cores: cpu.cores,
-        threads: cpu.threads,
-        baseClockGhz: cpu.baseClockGhz,
-        maxClockGhz: cpu.boostClockGhz,
-        architecture: cpu.architecture,
-        tdpWatts: isLapCpu ? cpu.baseTdpWatts : cpu.tdpWatts,
-        benchmarkId: cpu.id,
-      },
-      provenance: { ...prev.provenance, cpu: 'manual' },
-    }));
-  };
-
-  const handleQuickGpu = (gpuId: string) => {
-    const d = DESKTOP_GPUS.find((g) => g.id === gpuId);
-    if (d) {
-      onChangeSystem((prev) => ({
-        ...prev,
-        deviceCategory: 'desktop',
-        gpu: {
-          ...prev.gpu,
-          manufacturer: d.vendor,
-          model: d.name,
-          gpuClass: 'desktop_dedicated',
-          vramGb: d.vramGb,
-          dedicatedVramGb: d.vramGb,
-          benchmarkId: d.id,
-          supportsDlss: d.supportsDlss,
-          supportsFsr: d.supportsFsr,
-          supportsXess: d.supportsXess,
-          supportsRayTracing: d.supportsRayTracing,
-          supportsCuda: d.supportsCuda,
-        },
-        provenance: { ...prev.provenance, gpu: 'manual' },
-      }));
-      return;
-    }
-    const l = LAPTOP_GPUS.find((g) => g.id === gpuId);
-    if (l) {
-      onChangeSystem((prev) => ({
-        ...prev,
-        deviceCategory: 'laptop',
-        gpu: {
-          ...prev.gpu,
-          manufacturer: l.vendor,
-          model: l.name,
-          gpuClass: 'laptop_dedicated',
-          vramGb: l.vramGb,
-          dedicatedVramGb: l.vramGb,
-          benchmarkId: l.id,
-          supportsDlss: l.supportsDlss,
-          supportsFsr: l.supportsFsr,
-          supportsXess: l.supportsXess,
-          supportsRayTracing: l.supportsRayTracing,
-          supportsCuda: l.supportsCuda,
-        },
-        laptop: { ...prev.laptop, gpuTgpWatts: prev.laptop.gpuTgpWatts ?? l.referenceTgpWatts },
-        provenance: { ...prev.provenance, gpu: 'manual' },
-      }));
-      return;
-    }
-    const ig = INTEGRATED_GPUS.find((g) => g.id === gpuId);
-    if (ig) {
-      onChangeSystem((prev) => ({
-        ...prev,
-        gpu: {
-          ...prev.gpu,
-          manufacturer: ig.vendor,
-          model: ig.name,
-          gpuClass: 'integrated',
-          vramGb: 0,
-          dedicatedVramGb: 0,
-          benchmarkId: ig.id,
-          supportsDlss: false,
-          supportsFsr: ig.supportsFsr,
-          supportsXess: ig.supportsXess,
-          supportsRayTracing: false,
-          supportsCuda: false,
-        },
-        provenance: { ...prev.provenance, gpu: 'manual' },
-      }));
     }
   };
 
@@ -416,68 +327,29 @@ export const DeviceOverview: React.FC<DeviceOverviewProps> = ({
           </div>
         </div>
 
-        {/* Inline 3-Dropdown Quick Confirm Bar for Web Users */}
+        {/* Inline 3-Control Searchable Quick Confirm Bar for Web & Desktop Users */}
         <div className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-          <label className="block space-y-1">
-            <span className="text-slate-300 font-medium">Quick-Pick Processor (CPU)</span>
-            <select
-              value={system.cpu.benchmarkId ?? ''}
-              onChange={(e) => handleQuickCpu(e.target.value)}
-              className="w-full rounded-xl bg-slate-950/90 border border-slate-700 px-3 py-2 text-slate-100"
-            >
-              <option value="">
-                {system.cpu.model ? `Detected: ${system.cpu.model}` : '-- Select Your CPU Model --'}
-              </option>
-              <optgroup label="Laptop CPUs">
-                {LAPTOP_CPUS.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.cores}C/{c.threads}T)
-                  </option>
-                ))}
-              </optgroup>
-              <optgroup label="Desktop CPUs">
-                {DESKTOP_CPUS.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.cores}C/{c.threads}T)
-                  </option>
-                ))}
-              </optgroup>
-            </select>
-          </label>
+          <HardwareSearchInput
+            label="Search or Pick Processor (CPU)"
+            placeholder={system.cpu.model ? `Current: ${system.cpu.model}` : 'Type CPU e.g. i5-12400F, Ryzen 7 7800X3D, M3 Pro...'}
+            currentModel={system.cpu.model}
+            selectedId={system.cpu.benchmarkId}
+            groups={cpuGroups}
+            onSelectOption={(opt) => onChangeSystem((prev) => applySearchOptionCpu(opt, prev))}
+            onSubmitCustom={(text) => onChangeSystem((prev) => applyCustomCpuModel(text, prev))}
+            accent="emerald"
+          />
 
-          <label className="block space-y-1">
-            <span className="text-slate-300 font-medium">Quick-Pick Graphics (GPU)</span>
-            <select
-              value={system.gpu.benchmarkId ?? ''}
-              onChange={(e) => handleQuickGpu(e.target.value)}
-              className="w-full rounded-xl bg-slate-950/90 border border-slate-700 px-3 py-2 text-slate-100"
-            >
-              <option value="">
-                {system.gpu.model ? `Detected: ${system.gpu.model}` : '-- Select Your GPU Model --'}
-              </option>
-              <optgroup label={isLaptop ? 'Laptop Dedicated GPUs' : 'Desktop GPUs'}>
-                {(isLaptop ? LAPTOP_GPUS : DESKTOP_GPUS).map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.name} ({g.vramGb}GB)
-                  </option>
-                ))}
-              </optgroup>
-              <optgroup label="Integrated Graphics (iGPU)">
-                {INTEGRATED_GPUS.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.name}
-                  </option>
-                ))}
-              </optgroup>
-              <optgroup label={isLaptop ? 'Desktop GPUs' : 'Laptop Dedicated GPUs'}>
-                {(isLaptop ? DESKTOP_GPUS : LAPTOP_GPUS).map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.name} ({g.vramGb}GB)
-                  </option>
-                ))}
-              </optgroup>
-            </select>
-          </label>
+          <HardwareSearchInput
+            label="Search or Pick Graphics (GPU)"
+            placeholder={system.gpu.model ? `Current: ${system.gpu.model}` : 'Type GPU e.g. RTX 4060, RX 7800 XT, GTX 1650, UHD 620...'}
+            currentModel={system.gpu.model}
+            selectedId={system.gpu.benchmarkId}
+            groups={gpuGroups}
+            onSelectOption={(opt) => onChangeSystem((prev) => applySearchOptionGpu(opt, prev))}
+            onSubmitCustom={(text) => onChangeSystem((prev) => applyCustomGpuModel(text, prev))}
+            accent="violet"
+          />
 
           <label className="block space-y-1">
             <span className="text-slate-300 font-medium">

@@ -1,6 +1,6 @@
 {
   "name": "specbench",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "private": false,
   "type": "module",
   "main": "electron/main.cjs",
@@ -41,12 +41,18 @@
       "node_modules/**/*"
     ],
     "linux": {
-      "target": ["AppImage", "deb"],
+      "target": [
+        "AppImage",
+        "deb"
+      ],
       "category": "Utility",
       "maintainer": "SpecBench Maintainers <maintainers@specbench.local>"
     },
     "win": {
-      "target": ["nsis", "portable"],
+      "target": [
+        "nsis",
+        "portable"
+      ],
       "signAndEditExecutable": false
     }
   },

@@ -244,7 +244,7 @@ export interface DesktopGpuBenchmark {
 
 export interface LaptopGpuBenchmark {
   id: string;
-  vendor: 'NVIDIA' | 'AMD';
+  vendor: 'NVIDIA' | 'AMD' | 'Intel';
   name: string;
   architecture: string;
   vramGb: number;
@@ -280,7 +280,7 @@ export interface IntegratedGpuBenchmark {
 
 export interface DesktopCpuBenchmark {
   id: string;
-  vendor: 'AMD' | 'Intel';
+  vendor: 'AMD' | 'Intel' | 'Apple';
   name: string;
   architecture: string;
   cores: number;
@@ -295,7 +295,7 @@ export interface DesktopCpuBenchmark {
 
 export interface LaptopCpuBenchmark {
   id: string;
-  vendor: 'AMD' | 'Intel' | 'Apple';
+  vendor: 'AMD' | 'Intel' | 'Apple' | 'Qualcomm';
   name: string;
   architecture: string;
   cores: number;

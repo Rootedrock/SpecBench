@@ -63,8 +63,11 @@ export function resolveGpuClass(system: SystemProfile, deviceCategory: DeviceCat
   if (
     raw.includes('iris') ||
     raw.includes('uhd') ||
+    raw.includes('hd graphics') ||
     raw.includes('vega') ||
-    raw.includes('780m') ||
+    /(610|660|680|740|760|780|880|890)m\b/.test(raw) ||
+    /(130|140)v\b/.test(raw) ||
+    raw.includes('adreno') ||
     raw.includes('apple') ||
     raw.includes('mesa') ||
     raw.includes('radeon graphics')

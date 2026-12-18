@@ -459,3 +459,38 @@ test('Backend API schema validator rejects malformed inputs, unknown benchmark I
   });
   assert.equal(badCustom.ok, false);
 });
+
+test('Expanded GPU and CPU catalog has unique IDs and matches variant model names accurately', () => {
+  const allEntries = [
+    ...DESKTOP_GPUS,
+    ...LAPTOP_GPUS,
+    ...INTEGRATED_GPUS,
+    ...DESKTOP_CPUS,
+    ...LAPTOP_CPUS,
+  ];
+  const uniqueIds = new Set(allEntries.map((item) => item.id));
+  assert.equal(uniqueIds.size, allEntries.length, 'Expected every hardware catalog ID to be unique');
+  assert.ok(DESKTOP_GPUS.length >= 60, `Expected broad desktop GPU catalog, got ${DESKTOP_GPUS.length}`);
+  assert.ok(LAPTOP_GPUS.length >= 40, `Expected broad laptop GPU catalog, got ${LAPTOP_GPUS.length}`);
+  assert.ok(INTEGRATED_GPUS.length >= 30, `Expected broad iGPU catalog, got ${INTEGRATED_GPUS.length}`);
+  assert.ok(DESKTOP_CPUS.length >= 65, `Expected broad desktop CPU catalog, got ${DESKTOP_CPUS.length}`);
+  assert.ok(LAPTOP_CPUS.length >= 65, `Expected broad laptop CPU catalog, got ${LAPTOP_CPUS.length}`);
+
+  // Specific variants must not collide with shorter prefixes
+  assert.equal(matchGpuBenchmark('NVIDIA GeForce RTX 4070 Ti Super', 'desktop_dedicated')?.id, 'desk-rtx-4070-ti-super');
+  assert.equal(matchGpuBenchmark('NVIDIA GeForce RTX 4070', 'desktop_dedicated')?.id, 'desk-rtx-4070');
+  assert.equal(matchGpuBenchmark('AMD Radeon RX 7900 XTX', 'desktop_dedicated')?.id, 'desk-rx-7900-xtx');
+  assert.equal(matchGpuBenchmark('Intel Arc B580', 'desktop_dedicated')?.id, 'desk-arc-b580');
+  assert.equal(matchGpuBenchmark('NVIDIA GeForce GTX 1060 6GB', 'desktop_dedicated')?.id, 'desk-gtx-1060-6g');
+  assert.equal(matchGpuBenchmark('AMD Radeon RX 580', 'desktop_dedicated')?.id, 'desk-rx-580');
+  assert.equal(matchGpuBenchmark('NVIDIA GeForce RTX 5070 Ti Laptop GPU', 'laptop_dedicated')?.id, 'lap-rtx-5070-ti');
+  assert.equal(matchGpuBenchmark('AMD Radeon 890M', 'integrated')?.id, 'igpu-radeon-890m');
+  assert.equal(matchGpuBenchmark('Intel UHD Graphics 620', 'integrated')?.id, 'igpu-intel-uhd-620');
+  assert.equal(matchGpuBenchmark('Apple M4 Max', 'integrated')?.id, 'igpu-apple-m4-max');
+
+  assert.equal(matchCpuBenchmark('Intel(R) Core(TM) i5-12400F', 'desktop')?.id, 'dcpu-i5-12400f');
+  assert.equal(matchCpuBenchmark('Intel(R) Core(TM) i5-12400', 'desktop')?.id, 'dcpu-i5-12400');
+  assert.equal(matchCpuBenchmark('Intel Core Ultra 7 265K', 'desktop')?.id, 'dcpu-ultra7-265k');
+  assert.equal(matchCpuBenchmark('AMD Ryzen AI 9 HX 370', 'laptop')?.id, 'lcpu-ryzen-ai9-hx370');
+  assert.equal(matchCpuBenchmark('Apple M4 Max', 'laptop')?.id, 'lcpu-apple-m4-max');
+});

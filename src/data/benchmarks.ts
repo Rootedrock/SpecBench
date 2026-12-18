@@ -6,6 +6,13 @@ import type {
   LaptopCpuBenchmark,
   LaptopGpuBenchmark,
 } from '../types/smartspec.js';
+import {
+  EXTRA_DESKTOP_CPUS,
+  EXTRA_DESKTOP_GPUS,
+  EXTRA_INTEGRATED_GPUS,
+  EXTRA_LAPTOP_CPUS,
+  EXTRA_LAPTOP_GPUS,
+} from './hardwareCatalog.js';
 
 /**
  * SEPARATE BENCHMARK DATASETS (Section 11.C & 11.H)
@@ -396,6 +403,7 @@ export const DESKTOP_GPUS: DesktopGpuBenchmark[] = [
     supportsCuda: false,
     overclockPotential: 'Requires Resizable BAR enabled in BIOS for full performance.',
   },
+  ...EXTRA_DESKTOP_GPUS,
 ];
 
 export const LAPTOP_GPUS: LaptopGpuBenchmark[] = [
@@ -641,6 +649,7 @@ export const LAPTOP_GPUS: LaptopGpuBenchmark[] = [
     supportsCuda: false,
     notes: 'Strong 1080p raster efficiency in AMD Advantage laptops.',
   },
+  ...EXTRA_LAPTOP_GPUS,
 ];
 
 export const INTEGRATED_GPUS: IntegratedGpuBenchmark[] = [
@@ -716,6 +725,7 @@ export const INTEGRATED_GPUS: IntegratedGpuBenchmark[] = [
     supportsXess: false,
     notes: 'Unified high-bandwidth memory; 8GB total RAM Macs face memory pressure in heavy scenes.',
   },
+  ...EXTRA_INTEGRATED_GPUS,
 ];
 
 export const DESKTOP_CPUS: DesktopCpuBenchmark[] = [
@@ -887,6 +897,7 @@ export const DESKTOP_CPUS: DesktopCpuBenchmark[] = [
     multiCoreScore: 108,
     overclockable: true,
   },
+  ...EXTRA_DESKTOP_CPUS,
 ];
 
 export const LAPTOP_CPUS: LaptopCpuBenchmark[] = [
@@ -1190,10 +1201,139 @@ export const LAPTOP_CPUS: LaptopCpuBenchmark[] = [
     multiCoreScoreAtBaseTdp: 68,
     thermalSensitivity: 'high',
   },
+  ...EXTRA_LAPTOP_CPUS,
 ];
 
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function normalizeHardwareQuery(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/\((?:tm|r|desktop|laptop|integrated|mobile)\)/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function containsBoundaryToken(haystack: string, token: string): boolean {
+  const cleanToken = token.toLowerCase().replace(/\s+/g, ' ').trim();
+  if (!cleanToken) return false;
+  const pattern = new RegExp(`(?:^|[^a-z0-9])${escapeRegex(cleanToken).replace(/\\ /g, '[\\s-]*')}(?:[^a-z0-9]|$)`, 'i');
+  return pattern.test(haystack);
+}
+
+function pickBestScoreMatch<T extends { id: string; name: string }>(
+  items: T[],
+  rawInput: string,
+  extractTokens: (item: T) => string[]
+): T | null {
+  const query = normalizeHardwareQuery(rawInput);
+  if (!query) return null;
+
+  let bestItem: T | null = null;
+  let bestScore = -1;
+
+  for (const item of items) {
+    const normalizedName = normalizeHardwareQuery(item.name);
+    if (query === normalizedName) return item;
+
+    const tokens = extractTokens(item);
+    for (const token of tokens) {
+      if (containsBoundaryToken(query, token)) {
+        const specificity = token.length * 10 + (token.split(/\s+/).length * 4);
+        if (specificity > bestScore) {
+          bestScore = specificity;
+          bestItem = item;
+        }
+      }
+    }
+  }
+
+  return bestItem;
+}
+
+function extractGpuTokens(name: string, id: string): string[] {
+  const lower = normalizeHardwareQuery(name);
+  const tokens: string[] = [];
+
+  const patterns = [
+    /rtx\s*6000\s*ada/i,
+    /rtx\s*a\d{4}/i,
+    /rtx\s*\d{4}\s*(?:ti\s*super|ti|super|d)?(?:\s*\d+\s*gb)?/i,
+    /gtx\s*\d{3,4}\s*(?:ti|super)?(?:\s*\d+\s*gb)?/i,
+    /gt\s*\d{3,4}/i,
+    /mx\s*\d{3}/i,
+    /rx\s*\d{3,4}\s*(?:m\s*xt|xtx|xt|gre|s|m)?(?:\s*\d+\s*gb)?/i,
+    /(?:rx\s*)?vega\s*\d{1,2}/i,
+    /arc\s*(?:b|a)\d{3}m?/i,
+    /arc\s*\d{3}v/i,
+    /radeon\s*\d{3}m/i,
+    /iris\s*(?:xe\s*graphics\s*\(\d+\s*eu\)|xe|plus)/i,
+    /uhd\s*(?:graphics\s*)?\d{3}/i,
+    /hd\s*(?:graphics\s*)?\d{3,4}/i,
+    /apple\s*m\d+(?:\s*(?:ultra|max|pro))?/i,
+    /adreno\s*x\d+/i,
+  ];
+
+  for (const pat of patterns) {
+    const m = lower.match(pat);
+    if (m?.[0]) {
+      const cleaned = m[0].replace(/\s+/g, ' ').trim();
+      tokens.push(cleaned);
+      // Also allow matching without capacity suffix (e.g. "RTX 3060" without "12GB") at slightly lower length
+      const withoutGb = cleaned.replace(/\s*\d+\s*gb$/i, '').trim();
+      if (withoutGb && withoutGb !== cleaned && !id.endsWith('-8g') && !id.endsWith('-3g') && !id.endsWith('-6g') && !id.endsWith('-16g') && !id.endsWith('-12g')) {
+        tokens.push(withoutGb);
+      }
+    }
+  }
+
+  // Generic integrated GPU fallbacks
+  if (id === 'igpu-intel-uhd') tokens.push('intel uhd');
+  if (id === 'igpu-intel-arc-igpu') tokens.push('intel arc graphics');
+  if (id === 'igpu-amd-vega-8') tokens.push('vega 8', 'vega 7', 'picasso', 'raven');
+  if (id === 'igpu-apple-m3') tokens.push('apple m3', 'apple m2');
+  if (id === 'igpu-intel-iris-xe') tokens.push('iris xe');
+
+  return tokens;
+}
+
+function extractCpuTokens(name: string): string[] {
+  const lower = normalizeHardwareQuery(name);
+  const tokens: string[] = [];
+
+  const patterns = [
+    /i[3579][-\s]\d{4,5}[a-z0-9]*/i,
+    /ultra\s*\d\s*\d{3}[a-z]*/i,
+    /core\s*[3579]\s*\d{3}[a-z]*/i,
+    /ryzen\s*ai\s*\d(?:\s*hx)?\s*\d{3}[a-z]*/i,
+    /ryzen\s*threadripper(?:\s*pro)?\s*\d{4}[a-z0-9]*/i,
+    /ryzen\s*\d\s*\d{4}[a-z0-9]*/i,
+    /fx[-\s]\d{4}/i,
+    /athlon(?:\s*silver)?\s*\d{4}[a-z]?/i,
+    /pentium(?:\s*gold)?\s*[a-z]?\d{4}/i,
+    /celeron\s*[a-z]?\d{4}/i,
+    /processor\s*n\d{3}/i,
+    /\bn\d{3}\b/i,
+    /xeon\s*[a-z]\d[-\s]\d{4}[a-z0-9]*/i,
+    /apple\s*m\d(?:\s*(?:ultra|max|pro))?/i,
+    /snapdragon\s*x\s*(?:elite|plus)/i,
+  ];
+
+  for (const pat of patterns) {
+    const m = lower.match(pat);
+    if (m?.[0]) {
+      tokens.push(m[0].replace(/\s+/g, ' ').trim());
+    }
+  }
+
+  return tokens;
+}
+
 /**
- * Matches a raw GPU model/renderer string strictly within the selected GPU class.
+ * Matches a raw GPU model/renderer string strictly within the selected GPU class,
+ * ranking by token specificity so variants like "RTX 4070 Ti Super" never collide with "RTX 4070".
  */
 export function matchGpuBenchmark(
   modelOrRenderer: string | null,
@@ -1212,37 +1352,24 @@ export function matchGpuBenchmark(
 
   const effectiveClass: GpuClass =
     gpuClass ??
-    (normalized.includes('laptop') || normalized.includes('mobile') || normalized.includes('max-q')
+    (normalized.includes('laptop') || normalized.includes('mobile') || normalized.includes('max-q') || /\bmx\s*\d{3}\b/i.test(normalized)
       ? 'laptop_dedicated'
       : normalized.includes('iris') ||
           normalized.includes('uhd') ||
+          normalized.includes('hd graphics') ||
           normalized.includes('vega') ||
-          normalized.includes('780m') ||
+          /(610|660|680|740|760|780|880|890)m\b/.test(normalized) ||
+          /(130|140)v\b/.test(normalized) ||
           normalized.includes('apple m') ||
+          normalized.includes('adreno') ||
           normalized.includes('mesa')
         ? 'integrated'
         : 'desktop_dedicated');
 
   if (effectiveClass === 'integrated') {
-    const stopwords = new Set(['intel', 'amd', 'nvidia', 'apple', 'radeon', 'geforce', 'graphics', 'integrated', 'core', 'ultra']);
-    for (const igpu of INTEGRATED_GPUS) {
-      const tokens = igpu.name
-        .toLowerCase()
-        .replace(/[()]/g, '')
-        .split(/\s+/)
-        .filter((t) => t.length > 2 && !stopwords.has(t));
-      if (
-        (normalized.includes('780m') && igpu.id === 'igpu-radeon-780m') ||
-        (normalized.includes('iris') && igpu.id === 'igpu-intel-iris-xe') ||
-        (normalized.includes('uhd') && igpu.id === 'igpu-intel-uhd') ||
-        ((normalized.includes('vega') || normalized.includes('picasso') || normalized.includes('raven')) &&
-          igpu.id === 'igpu-amd-vega-8') ||
-        (normalized.includes('apple') && igpu.id === 'igpu-apple-m3') ||
-        (normalized.includes('arc') && igpu.id === 'igpu-intel-arc-igpu') ||
-        (tokens.length > 0 && tokens.filter((t) => normalized.includes(t)).length >= 2)
-      ) {
-        return { id: igpu.id, name: igpu.name, kind: 'integrated', exactMatch: true, integrated: igpu };
-      }
+    const igpuMatch = pickBestScoreMatch(INTEGRATED_GPUS, modelOrRenderer, (g) => extractGpuTokens(g.name, g.id));
+    if (igpuMatch) {
+      return { id: igpuMatch.id, name: igpuMatch.name, kind: 'integrated', exactMatch: true, integrated: igpuMatch };
     }
     if (normalized.includes('radeon graphics')) {
       const fallbackAmd = INTEGRATED_GPUS.find((g) => g.id === 'igpu-amd-vega-8')!;
@@ -1252,20 +1379,16 @@ export function matchGpuBenchmark(
   }
 
   if (effectiveClass === 'laptop_dedicated') {
-    for (const lgpu of LAPTOP_GPUS) {
-      const modelCode = lgpu.name.match(/rtx\s*\d{4}(\s*ti)?|gtx\s*\d{4}|rx\s*\d{4}[a-z]*/i)?.[0]?.toLowerCase();
-      if (modelCode && normalized.includes(modelCode.replace(/\s+/g, ' ').trim())) {
-        return { id: lgpu.id, name: lgpu.name, kind: 'laptop_dedicated', exactMatch: true, laptop: lgpu };
-      }
+    const lgpuMatch = pickBestScoreMatch(LAPTOP_GPUS, modelOrRenderer, (g) => extractGpuTokens(g.name, g.id));
+    if (lgpuMatch) {
+      return { id: lgpuMatch.id, name: lgpuMatch.name, kind: 'laptop_dedicated', exactMatch: true, laptop: lgpuMatch };
     }
     return null;
   }
 
-  for (const dgpu of DESKTOP_GPUS) {
-    const modelCode = dgpu.name.match(/rtx\s*\d{4}(\s*ti|\s*super)?|gtx\s*\d{4}(\s*super)?|rx\s*\d{4}(\s*xt|\s*xtx)?|arc\s*a\d{3}/i)?.[0]?.toLowerCase();
-    if (modelCode && normalized.includes(modelCode.replace(/\s+/g, ' ').trim())) {
-      return { id: dgpu.id, name: dgpu.name, kind: 'desktop_dedicated', exactMatch: true, desktop: dgpu };
-    }
+  const dgpuMatch = pickBestScoreMatch(DESKTOP_GPUS, modelOrRenderer, (g) => extractGpuTokens(g.name, g.id));
+  if (dgpuMatch) {
+    return { id: dgpuMatch.id, name: dgpuMatch.name, kind: 'desktop_dedicated', exactMatch: true, desktop: dgpuMatch };
   }
   return null;
 }
@@ -1283,26 +1406,35 @@ export function matchCpuBenchmark(
   if (!model) return null;
   const normalized = model.toLowerCase();
 
-  const searchLaptop =
-    deviceCategory === 'laptop' ||
-    /\b\d{4,5}(h|hx|hs|u|p)\b/i.test(normalized) ||
-    normalized.includes('ultra');
+  const looksMobile =
+    /\b\d{4,5}(h|hx|hs|u|p|v|hk|g\d)\b/i.test(normalized) ||
+    /\bryzen\s*ai\b/i.test(normalized) ||
+    /\bsnapdragon\b/i.test(normalized) ||
+    /\bcore\s*(?:ultra\s*\d\s*\d{3}[huv]|(?:5|7)\s*\d{3}u)\b/i.test(normalized) ||
+    /\bn100\b|\bn4500\b/i.test(normalized);
 
-  if (searchLaptop) {
-    for (const lcpu of LAPTOP_CPUS) {
-      const code = lcpu.name.match(/(i[3579]-\d{4,5}[a-z]*|ultra\s*\d\s*\d{3}[a-z]*|ryzen\s*\d\s*\d{4}[a-z]*)/i)?.[0]?.toLowerCase();
-      if (code && normalized.includes(code)) {
-        return { id: lcpu.id, name: lcpu.name, exactMatch: true, laptop: lcpu };
-      }
+  const searchLaptopFirst = deviceCategory === 'laptop' || looksMobile;
+
+  if (searchLaptopFirst) {
+    const lapMatch = pickBestScoreMatch(LAPTOP_CPUS, model, (c) => extractCpuTokens(c.name));
+    if (lapMatch) {
+      return { id: lapMatch.id, name: lapMatch.name, exactMatch: true, laptop: lapMatch };
+    }
+    const deskFallback = pickBestScoreMatch(DESKTOP_CPUS, model, (c) => extractCpuTokens(c.name));
+    if (deskFallback) {
+      return { id: deskFallback.id, name: deskFallback.name, exactMatch: true, desktop: deskFallback };
     }
     return null;
   }
 
-  for (const dcpu of DESKTOP_CPUS) {
-    const code = dcpu.name.match(/(i[3579]-\d{4,5}[a-z]*|ryzen\s*\d\s*\d{4}[a-z0-9]*)/i)?.[0]?.toLowerCase();
-    if (code && normalized.includes(code)) {
-      return { id: dcpu.id, name: dcpu.name, exactMatch: true, desktop: dcpu };
-    }
+  const deskMatch = pickBestScoreMatch(DESKTOP_CPUS, model, (c) => extractCpuTokens(c.name));
+  if (deskMatch) {
+    return { id: deskMatch.id, name: deskMatch.name, exactMatch: true, desktop: deskMatch };
   }
+  const lapFallback = pickBestScoreMatch(LAPTOP_CPUS, model, (c) => extractCpuTokens(c.name));
+  if (lapFallback) {
+    return { id: lapFallback.id, name: lapFallback.name, exactMatch: true, laptop: lapFallback };
+  }
+
   return null;
 }

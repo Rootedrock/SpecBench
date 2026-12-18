@@ -151,17 +151,20 @@ async function detectWebGpuInfo(): Promise<{ description: string | null; vendor:
 function inferGpuVendor(text: string | null): string | null {
   if (!text) return null;
   const lower = text.toLowerCase();
-  if (lower.includes('nvidia') || lower.includes('geforce') || lower.includes('rtx') || lower.includes('gtx')) {
+  if (lower.includes('nvidia') || lower.includes('geforce') || lower.includes('rtx') || lower.includes('gtx') || /\bgt\s*\d{3}\b/i.test(lower) || lower.includes('quadro')) {
     return 'NVIDIA';
   }
   if (lower.includes('amd') || lower.includes('radeon') || lower.includes('ati')) {
     return 'AMD';
   }
-  if (lower.includes('intel') || lower.includes('iris') || lower.includes('uhd') || lower.includes('arc')) {
+  if (lower.includes('intel') || lower.includes('iris') || lower.includes('uhd') || lower.includes('arc') || /\bhd graphics\b/i.test(lower)) {
     return 'Intel';
   }
   if (lower.includes('apple')) {
     return 'Apple';
+  }
+  if (lower.includes('qualcomm') || lower.includes('adreno')) {
+    return 'Qualcomm';
   }
   return null;
 }
@@ -172,15 +175,19 @@ function inferGpuClassFromString(renderer: string | null): GpuClass | null {
   if (
     lower.includes('iris') ||
     lower.includes('uhd') ||
+    lower.includes('hd graphics') ||
     lower.includes('vega') ||
-    lower.includes('780m') ||
+    /(610|660|680|740|760|780|880|890)m\b/.test(lower) ||
+    /(130|140)v\b/.test(lower) ||
+    lower.includes('radeon graphics') ||
+    lower.includes('adreno') ||
     lower.includes('apple') ||
     lower.includes('llvmpipe') ||
     lower.includes('swiftshader')
   ) {
     return 'integrated';
   }
-  if (lower.includes('laptop') || lower.includes('mobile') || lower.includes('max-q')) {
+  if (lower.includes('laptop') || lower.includes('mobile') || lower.includes('max-q') || /\bmx\s*\d{3}\b/i.test(lower)) {
     return 'laptop_dedicated';
   }
   // Ambiguous discrete GPU strings from browser cannot be guaranteed desktop vs laptop!
