@@ -42,10 +42,10 @@ interface DeviceOverviewProps {
 }
 
 const WIN_CMD =
-  'powershell -NoProfile -Command "$c=(Get-CimInstance Win32_Processor|Select-Object -First 1);$g=(Get-CimInstance Win32_VideoController|Select-Object -First 1);$m=[math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB,1);$b=(Get-CimInstance Win32_Battery|Select-Object -First 1);@{cpuModel=$c.Name;cores=$c.NumberOfCores;threads=$c.NumberOfLogicalProcessors;gpuModel=$g.Name;vramGb=[math]::Round($g.AdapterRAM/1GB);totalRamGb=$m;deviceCategory=if($b){\\"laptop\\"}else{\\"desktop\\"};batteryPercent=if($b){$b.EstimatedChargeRemaining}else{$null}}|ConvertTo-Json -Compress"';
+  `powershell -NoProfile -Command "$c=Get-CimInstance Win32_Processor|Select-Object -First 1;$gs=@(Get-CimInstance Win32_VideoController|Where-Object{$_.Name -notmatch 'Basic Display|Remote'});$g=($gs|Where-Object{$_.Name -match 'NVIDIA|Radeon RX|Arc'}|Select-Object -First 1);if(-not $g){$g=$gs|Select-Object -First 1};$nv=try{nvidia-smi --query-gpu=name,memory.total,temperature.gpu,power.limit --format=csv,noheader,nounits 2>$null|Select-Object -First 1}catch{$null};$m=[math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB,1);$b=Get-CimInstance Win32_Battery|Select-Object -First 1;$v=if($g.AdapterRAM -and $g.AdapterRAM -lt 4293918720){[math]::Round($g.AdapterRAM/1GB)}else{$null};@{hostname=$env:COMPUTERNAME;cpuModel=$c.Name;cores=$c.NumberOfCores;threads=$c.NumberOfLogicalProcessors;gpuModel=$g.Name;detectedGpus=@($gs.Name);vramGb=$v;nvidiaSmi=$nv;totalRamGb=$m;deviceCategory=if($b){'laptop'}else{'desktop'};batteryPercent=if($b){$b.EstimatedChargeRemaining}else{$null}}|ConvertTo-Json -Compress"`;
 
 const LINUX_CMD =
-  `node -e 'const os=require("os"),{execSync}=require("child_process");const run=c=>{try{return execSync(c,{encoding:"utf8"}).trim()}catch{return null}};console.log(JSON.stringify({hostname:os.hostname(),cpuModel:os.cpus()[0]?.model,logicalThreads:os.cpus().length,totalRamGb:+(os.totalmem()/1073741824).toFixed(1),gpuModel:run("nvidia-smi --query-gpu=name --format=csv,noheader || lspci | grep -iE \\"vga|3d\\" | head -n1 | cut -d: -f3-"),batteryPercent:Number(run("cat /sys/class/power_supply/BAT*/capacity 2>/dev/null"))||null}))'`;
+  `python3 -c 'import json,os,re,socket,subprocess;r=lambda c:subprocess.run(c,shell=True,text=True,capture_output=True).stdout.strip() or None;nv=r("nvidia-smi --query-gpu=name,memory.total,temperature.gpu,power.limit --format=csv,noheader,nounits 2>/dev/null");vgas=[l.split(":",2)[-1].strip() for l in (r("lspci 2>/dev/null") or "").splitlines() if re.search(r"VGA compatible controller|3D controller|Display controller",l,re.I)];gpu=(nv.splitlines()[0].split(",")[0].strip() if nv else (next((v for v in vgas if re.search(r"NVIDIA|Radeon RX",v,re.I)),vgas[0] if vgas else None)));cpu=next((l.split(":",1)[1].strip() for l in open("/proc/cpuinfo") if re.match(r"(model name|Model)\\s*:",l)),None);mem=round(int(next(l.split()[1] for l in open("/proc/meminfo") if "MemTotal" in l))/1048576,1);bat=r("cat /sys/class/power_supply/BAT*/capacity 2>/dev/null");print(json.dumps({"hostname":socket.gethostname(),"cpuModel":cpu,"logicalThreads":os.cpu_count(),"totalRamGb":mem,"gpuModel":gpu,"detectedGpus":vgas,"nvidiaSmi":nv.splitlines()[0] if nv else None,"deviceCategory":"laptop" if bat else None,"batteryPercent":int(bat) if bat and bat.isdigit() else None}))'`;
 
 export const DeviceOverview: React.FC<DeviceOverviewProps> = ({
   system,
@@ -272,7 +272,7 @@ export const DeviceOverview: React.FC<DeviceOverviewProps> = ({
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 cursor-pointer"
                 >
                   {copiedCmd === 'linux' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <ClipboardCopy className="h-3.5 w-3.5" />}
-                  Copy Linux Node Cmd
+                  Copy Linux Terminal Cmd
                 </button>
               </div>
             </div>

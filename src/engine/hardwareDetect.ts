@@ -1,5 +1,5 @@
 import { matchCpuBenchmark, matchGpuBenchmark } from '../data/benchmarks';
-import type { GpuClass, SystemProfile } from '../types/smartspec';
+import type { DetectedGpuCandidate, GpuClass, SystemProfile } from '../types/smartspec';
 
 interface WebGpuAdapterLike {
   info?: {
@@ -753,6 +753,30 @@ export function parseImportedHardwareJson(rawText: string, base: SystemProfile):
   const matchedCpu = matchCpuBenchmark(cpuModel, deviceCat);
   const gpuVendor = inferGpuVendor(gpuModel) ?? base.gpu.manufacturer;
 
+  const rawDetectedGpus = Array.isArray(data.detectedGpus)
+    ? data.detectedGpus.filter((g): g is string => typeof g === 'string' && g.trim().length > 0)
+    : [];
+  const detectedGpus: DetectedGpuCandidate[] = rawDetectedGpus.map((modelName, idx) => {
+    const cls = inferGpuClassFromString(modelName);
+    const vendor = inferGpuVendor(modelName);
+    return {
+      index: idx,
+      model: modelName.trim(),
+      manufacturer: vendor,
+      gpuClass: cls,
+      dedicatedVramGb: cls === 'integrated' ? 0 : (modelName.trim() === gpuModel ? vramGb : null),
+      temperatureC: modelName.trim() === gpuModel ? gpuTempC : null,
+      powerLimitWatts: modelName.trim() === gpuModel ? gpuTgpWatts : null,
+      source: 'local_agent',
+    };
+  });
+
+  const resolvedGpuClass = matchedGpu?.kind ?? gpuClass;
+  const isIntegrated = resolvedGpuClass === 'integrated';
+  const resolvedDedicatedVram = isIntegrated
+    ? 0
+    : (vramGb ?? matchedGpu?.desktop?.vramGb ?? matchedGpu?.laptop?.vramGb ?? base.gpu.dedicatedVramGb ?? base.gpu.vramGb);
+
   return {
     ...base,
     name: str(data.hostname) ? `${str(data.hostname)} (Imported Scan)` : 'Imported Device Scan',
@@ -770,8 +794,10 @@ export function parseImportedHardwareJson(rawText: string, base: SystemProfile):
       ...base.gpu,
       manufacturer: gpuVendor,
       model: gpuModel ?? base.gpu.model,
-      gpuClass: matchedGpu?.kind ?? gpuClass,
-      vramGb: vramGb ?? matchedGpu?.desktop?.vramGb ?? matchedGpu?.laptop?.vramGb ?? base.gpu.vramGb,
+      gpuClass: resolvedGpuClass,
+      vramGb: resolvedDedicatedVram,
+      dedicatedVramGb: resolvedDedicatedVram,
+      sharedGpuMemoryGb: totalRamGb ? Number((totalRamGb * 0.5).toFixed(1)) : base.gpu.sharedGpuMemoryGb,
       benchmarkId: matchedGpu?.id ?? base.gpu.benchmarkId,
       supportsDlss: matchedGpu?.desktop?.supportsDlss ?? matchedGpu?.laptop?.supportsDlss ?? (gpuVendor === 'NVIDIA' && /rtx/i.test(gpuModel || '')),
       supportsRayTracing: matchedGpu?.desktop?.supportsRayTracing ?? matchedGpu?.laptop?.supportsRayTracing ?? /rtx|rx 6\d00|rx 7\d00|arc/i.test(gpuModel || ''),
@@ -805,6 +831,15 @@ export function parseImportedHardwareJson(rawText: string, base: SystemProfile):
       storage: storageType !== 'unknown' ? 'local_agent' : base.provenance.storage,
       powerThermal: batteryPercent !== null || gpuTempC !== null ? 'local_agent' : base.provenance.powerThermal,
     },
+    identificationStates: {
+      deviceCategory: deviceCat ? 'verified' : 'unknown',
+      cpu: matchedCpu ? 'matched' : cpuModel ? 'verified' : 'unknown',
+      gpu: matchedGpu ? 'matched' : gpuModel ? 'verified' : 'unknown',
+      vram: isIntegrated ? 'estimated' : vramGb !== null ? 'verified' : matchedGpu ? 'matched' : 'unknown',
+      ram: totalRamGb !== null ? 'verified' : 'unknown',
+      displayRefresh: base.display.refreshRateEstimated ? 'estimated' : base.display.refreshRateHz ? 'verified' : 'unknown',
+    },
+    detectedGpus: detectedGpus.length > 0 ? detectedGpus : base.detectedGpus,
     lastScannedAt: new Date().toISOString(),
   };
 }

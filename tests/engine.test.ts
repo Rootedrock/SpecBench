@@ -176,6 +176,28 @@ test('WebGL ANGLE cleaner preserves (TM)/(R) GPU models and JSON importer popula
   assert.equal(imported.ram.browserCapped, false);
   assert.equal(imported.cpu.benchmarkId, 'lcpu-ryzen-5-3500u');
   assert.equal(imported.gpu.benchmarkId, 'igpu-amd-vega-8');
+  assert.equal(imported.gpu.dedicatedVramGb, 0);
+
+  // Windows multi-GPU PowerShell output (AdapterRAM null due to >4GB uint32 cap, nvidiaSmi supplies true VRAM & TGP)
+  const winImported = parseImportedHardwareJson(
+    JSON.stringify({
+      hostname: 'GAMING-RIG',
+      cpuModel: 'Intel(R) Core(TM) i7-13700H',
+      cores: 14,
+      threads: 20,
+      gpuModel: 'NVIDIA GeForce RTX 4060 Laptop GPU',
+      detectedGpus: ['Intel(R) Iris(R) Xe Graphics', 'NVIDIA GeForce RTX 4060 Laptop GPU'],
+      vramGb: null,
+      nvidiaSmi: 'NVIDIA GeForce RTX 4060 Laptop GPU, 8188, 54, 115',
+      totalRamGb: 16,
+      deviceCategory: 'laptop',
+      batteryPercent: 92,
+    }),
+    base
+  );
+  assert.equal(winImported.gpu.dedicatedVramGb, 8);
+  assert.equal(winImported.laptop.gpuTgpWatts, 115);
+  assert.equal(winImported.detectedGpus?.length, 2);
 });
 
 interface BenchmarkValidation {
