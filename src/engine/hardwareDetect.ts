@@ -807,7 +807,7 @@ export function parseImportedHardwareJson(rawText: string, base: SystemProfile):
       sharedGpuMemoryGb: totalRamGb ? Number((totalRamGb * 0.5).toFixed(1)) : base.gpu.sharedGpuMemoryGb,
       benchmarkId: matchedGpu?.id ?? base.gpu.benchmarkId,
       supportsDlss: matchedGpu?.desktop?.supportsDlss ?? matchedGpu?.laptop?.supportsDlss ?? (gpuVendor === 'NVIDIA' && /rtx/i.test(gpuModel || '')),
-      supportsRayTracing: matchedGpu?.desktop?.supportsRayTracing ?? matchedGpu?.laptop?.supportsRayTracing ?? /rtx|rx 6\d00|rx 7\d00|arc/i.test(gpuModel || ''),
+      supportsRayTracing: matchedGpu?.desktop?.supportsRayTracing ?? matchedGpu?.laptop?.supportsRayTracing ?? /\brtx\b|\brx\s*[679]\d{3}\b|\barc\s*[ab]\d{3}/i.test(gpuModel || ''),
       supportsCuda: gpuVendor === 'NVIDIA',
     },
     ram: {

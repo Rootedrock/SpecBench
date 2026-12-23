@@ -282,7 +282,7 @@ export function applyCustomGpuModel(rawModel: string, prev: SystemProfile, force
       benchmarkId: null,
       supportsDlss: vendor === 'NVIDIA' && /rtx/i.test(model),
       supportsCuda: vendor === 'NVIDIA',
-      supportsRayTracing: /rtx|rx\s*[679]\d{3}|arc/i.test(model),
+      supportsRayTracing: /\brtx\b|\brx\s*[679]\d{3}\b|\barc\s*[ab]\d{3}/i.test(model),
     },
     provenance: { ...prev.provenance, gpu: 'manual' },
   };

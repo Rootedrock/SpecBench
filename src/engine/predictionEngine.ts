@@ -156,20 +156,29 @@ function predictIndependentOnePercentLow(
   cpuFps: number,
   vramPenalty: number,
   ramPenalty: number,
-  empiricalLowRatio: number | null
+  empiricalLowRatio: number | null,
+  empiricalSampleCount = 0
 ): number {
-  // Base 1% low ratio from measured game data or game category pacing profile
-  let baseRatio =
-    empiricalLowRatio ??
-    (app.category === 'FPS & Tactical Shooters' || app.category === 'Competitive Games'
-      ? 0.69
+  const categoryRatio =
+    app.category === 'FPS & Tactical Shooters' || app.category === 'Competitive Games'
+      ? 0.7
       : app.requirements.prefersNvme
         ? 0.76
-        : 0.8);
+        : 0.8;
 
-  // CPU scheduling saturation strongly compresses 1% lows
+  // Blend when only a single noisy calibration 1% low point exists across tiers
+  let baseRatio =
+    empiricalLowRatio === null
+      ? categoryRatio
+      : empiricalSampleCount === 1
+        ? empiricalLowRatio * 0.45 + categoryRatio * 0.55
+        : empiricalLowRatio;
+
+  // CPU scheduling saturation strongly compresses 1% lows; 3D V-Cache lifts frame-time floor
+  const has3dVCache = /3d v-cache|x3d/i.test(`${system.cpu.architecture ?? ''} ${system.cpu.model ?? ''}`);
   const cpuRatioToPipeline = cpuFps / Math.max(1, rawPipelineFps);
-  const cpuSchedulingAdj = cpuRatioToPipeline < 1.15 ? 0.88 : cpuRatioToPipeline > 1.5 ? 1.04 : 1.0;
+  const cpuSchedulingAdj =
+    (cpuRatioToPipeline < 1.15 ? 0.88 : cpuRatioToPipeline > 1.5 ? 1.04 : 1.0) * (has3dVCache ? 1.05 : 1.0);
 
   // Memory bandwidth & capacity contention
   const channelAdj =
@@ -192,6 +201,13 @@ function predictIndependentOnePercentLow(
     Math.min(0.93, baseRatio * cpuSchedulingAdj * channelAdj * memContentionAdj * storageAdj * thermalAdj)
   );
   return Math.max(4, Math.min(avgFps, Math.round(avgFps * finalRatio)));
+}
+
+function isLegacyPreMeshShaderGpu(gpuModel: string | null): boolean {
+  if (!gpuModel) return false;
+  return /\bgt\s*(?:710|730|1030)\b|\bgtx\s*(?:7\d{2}|9\d{2}|10\d{2})\b|\brx\s*(?:4\d{2}|5\d{2})\b|\bhd graphics\s*(?:4\d{3}|5\d{2}|6\d{2})\b|\buhd graphics\s*6\d{2}\b/i.test(
+    gpuModel
+  );
 }
 
 /**
@@ -232,6 +248,17 @@ export function predictPerformance(
   }
   if (hw.deviceCategory === 'laptop' && system.laptop.acAdapterConnected === false) {
     limitations.push('Battery power limits active; connect AC adapter for full hardware performance.');
+  }
+  if (
+    app.kind === 'game' &&
+    app.category === 'AAA Games' &&
+    w.supportsRayTracing &&
+    req.recommendedVramGb >= 8 &&
+    isLegacyPreMeshShaderGpu(system.gpu.model)
+  ) {
+    limitations.push(
+      `GPU "${system.gpu.model}" lacks DirectX 12 Ultimate / hardware Mesh Shader & RT cores; modern UE5/DX12_2 AAA titles may fail to launch or require fallback shaders.`
+    );
   }
 
   let compatibilityStatus: PerformancePrediction['compatibilityStatus'] = 'Optimal';
@@ -334,10 +361,12 @@ export function predictPerformance(
     }
 
     const cpuWeightSum = Math.max(0.05, w.cpuSingleWeight + w.cpuMultiWeight);
+    const has3dVCache = /3d v-cache|x3d/i.test(`${system.cpu.architecture ?? ''} ${system.cpu.model ?? ''}`);
     const cpuComposite =
-      (hw.cpuSingleScore * (w.cpuSingleWeight / cpuWeightSum) +
+      ((hw.cpuSingleScore * (w.cpuSingleWeight / cpuWeightSum) +
         hw.cpuMultiScore * (w.cpuMultiWeight / cpuWeightSum)) /
-      100;
+        100) *
+      (has3dVCache ? 1.08 : 1.0);
     const cpuHeadroomFactor = 1.05 + w.gpuWeight * 0.65;
     let cpuFps = baseFps * cpuHeadroomFactor * cpuComposite * tuning.cpuScale;
 
@@ -394,7 +423,8 @@ export function predictPerformance(
       cpuFps,
       vramPenalty,
       ramPenalty,
-      empiricalLowRatio
+      empiricalLowRatio,
+      lowObsList.length
     );
 
     return {

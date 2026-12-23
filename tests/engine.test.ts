@@ -20,7 +20,12 @@ import { cleanRendererModel, createSampleProfile, parseImportedHardwareJson } fr
 import { computeEffectiveHardware } from '../src/engine/hardwareScoring';
 import { runOptimizationAnalysis } from '../src/engine/recommendationEngine';
 import { validateHardwareProfile } from '../src/engine/validation';
-import { validateAnalyzePayload, validateCustomAppPayload } from '../server/validation';
+import {
+  validateAnalyzePayload,
+  validateCustomAppPayload,
+  validateOptimizationHistoryPayload,
+  validateSavedProfilePayload,
+} from '../server/validation';
 
 test('Desktop GPU and Laptop GPU with identical model numbers use separate datasets and TGP scaling', () => {
   const desktopGpu = matchGpuBenchmark('RTX 4060', 'desktop_dedicated');
@@ -493,4 +498,45 @@ test('Expanded GPU and CPU catalog has unique IDs and matches variant model name
   assert.equal(matchCpuBenchmark('Intel Core Ultra 7 265K', 'desktop')?.id, 'dcpu-ultra7-265k');
   assert.equal(matchCpuBenchmark('AMD Ryzen AI 9 HX 370', 'laptop')?.id, 'lcpu-ryzen-ai9-hx370');
   assert.equal(matchCpuBenchmark('Apple M4 Max', 'laptop')?.id, 'lcpu-apple-m4-max');
+});
+
+test('Legacy DX12 GPUs warn on Mesh Shader/RT AAA games and profile/history API validators enforce schemas', () => {
+  const legacyRig = createSampleProfile('gaming-desktop');
+  const gtx1060 = matchGpuBenchmark('NVIDIA GeForce GTX 1060 6GB', 'desktop_dedicated')!;
+  legacyRig.gpu.model = gtx1060.name;
+  legacyRig.gpu.benchmarkId = gtx1060.id;
+  legacyRig.gpu.vramGb = 6;
+  legacyRig.gpu.dedicatedVramGb = 6;
+
+  const wukong = APPLICATIONS.find((a) => a.id === 'black-myth-wukong')!;
+  const res = runOptimizationAnalysis(legacyRig, wukong, 'balanced');
+  assert.ok(
+    res.prediction.compatibilityLimitations.some((m) => m.includes('DirectX 12 Ultimate')),
+    'Expected legacy GTX 1060 to trigger DirectX 12 Ultimate warning on heavy AAA RT game'
+  );
+
+  const badProfile = validateSavedProfilePayload({ id: 'p1', profileName: '', appName: 'CS2', payload: [] });
+  assert.equal(badProfile.ok, false);
+  const okProfile = validateSavedProfilePayload({
+    id: 'p1',
+    profileName: 'Balanced Laptop',
+    appName: 'CS2',
+    payload: { ok: true },
+  });
+  assert.equal(okProfile.ok, true);
+
+  const badHistory = validateOptimizationHistoryPayload({
+    id: 'h1',
+    appName: 'CS2',
+    beforeValue: -10,
+    afterValue: 120,
+  });
+  assert.equal(badHistory.ok, false);
+  const okHistory = validateOptimizationHistoryPayload({
+    id: 'h1',
+    appName: 'CS2',
+    beforeValue: 90,
+    afterValue: 144,
+  });
+  assert.equal(okHistory.ok, true);
 });

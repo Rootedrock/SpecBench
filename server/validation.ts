@@ -271,3 +271,114 @@ export function validateCustomAppPayload(body: unknown):
     options: parsedOptions,
   };
 }
+
+export function validateSavedProfilePayload(body: unknown):
+  | {
+      ok: true;
+      data: {
+        id: string;
+        profileName: string;
+        systemName: string;
+        deviceCategory: string;
+        appId: string;
+        appName: string;
+        optimizationMode: string;
+        recommendedSummary: string;
+        estimatedMetric: string;
+        payload: Record<string, unknown>;
+        createdAt: string;
+      };
+    }
+  | { ok: false; errors: ApiValidationError[] } {
+  const errors: ApiValidationError[] = [];
+  if (!isPlainObject(body)) {
+    return { ok: false, errors: [{ field: 'body', message: 'Request body must be a JSON object.' }] };
+  }
+
+  for (const field of ['id', 'profileName', 'appName'] as const) {
+    if (typeof body[field] !== 'string' || !body[field].trim() || body[field].length > 160) {
+      errors.push({ field, message: `${field} must be a non-empty string up to 160 chars.` });
+    }
+  }
+  if (!isPlainObject(body.payload)) {
+    errors.push({ field: 'payload', message: 'payload must be a plain JSON object.' });
+  }
+  if (errors.length > 0) return { ok: false, errors };
+
+  return {
+    ok: true,
+    data: {
+      id: String(body.id).trim(),
+      profileName: String(body.profileName).trim(),
+      systemName: typeof body.systemName === 'string' && body.systemName.trim() ? body.systemName.trim().slice(0, 160) : 'Unnamed Device',
+      deviceCategory: body.deviceCategory === 'laptop' ? 'laptop' : 'desktop',
+      appId: typeof body.appId === 'string' && body.appId.trim() ? body.appId.trim().slice(0, 120) : 'unknown',
+      appName: String(body.appName).trim(),
+      optimizationMode: typeof body.optimizationMode === 'string' ? body.optimizationMode.trim().slice(0, 80) : 'balanced',
+      recommendedSummary: typeof body.recommendedSummary === 'string' ? body.recommendedSummary.slice(0, 1000) : '',
+      estimatedMetric: typeof body.estimatedMetric === 'string' ? body.estimatedMetric.slice(0, 160) : '',
+      payload: body.payload as Record<string, unknown>,
+      createdAt: typeof body.createdAt === 'string' ? body.createdAt.slice(0, 64) : new Date().toISOString(),
+    },
+  };
+}
+
+export function validateOptimizationHistoryPayload(body: unknown):
+  | {
+      ok: true;
+      data: {
+        id: string;
+        appId: string;
+        appName: string;
+        deviceName: string;
+        deviceCategory: string;
+        profileUsed: string;
+        metricUnit: string;
+        beforeValue: number;
+        afterValue: number;
+        beforeTempC: number | null;
+        afterTempC: number | null;
+        notes: string;
+        recordedAt: string;
+      };
+    }
+  | { ok: false; errors: ApiValidationError[] } {
+  const errors: ApiValidationError[] = [];
+  if (!isPlainObject(body)) {
+    return { ok: false, errors: [{ field: 'body', message: 'Request body must be a JSON object.' }] };
+  }
+
+  for (const field of ['id', 'appName'] as const) {
+    if (typeof body[field] !== 'string' || !body[field].trim() || body[field].length > 160) {
+      errors.push({ field, message: `${field} must be a non-empty string up to 160 chars.` });
+    }
+  }
+  if (typeof body.beforeValue !== 'number' || !Number.isFinite(body.beforeValue) || body.beforeValue < 0 || body.beforeValue > 10000) {
+    errors.push({ field: 'beforeValue', message: 'beforeValue must be a finite number between 0 and 10000.' });
+  }
+  if (typeof body.afterValue !== 'number' || !Number.isFinite(body.afterValue) || body.afterValue < 0 || body.afterValue > 10000) {
+    errors.push({ field: 'afterValue', message: 'afterValue must be a finite number between 0 and 10000.' });
+  }
+  checkOptionalNumber(body.beforeTempC, 'beforeTempC', 10, 130, errors);
+  checkOptionalNumber(body.afterTempC, 'afterTempC', 10, 130, errors);
+  if (errors.length > 0) return { ok: false, errors };
+
+  return {
+    ok: true,
+    data: {
+      id: String(body.id).trim(),
+      appId: typeof body.appId === 'string' && body.appId.trim() ? body.appId.trim().slice(0, 120) : 'custom',
+      appName: String(body.appName).trim(),
+      deviceName: typeof body.deviceName === 'string' && body.deviceName.trim() ? body.deviceName.trim().slice(0, 160) : 'Device',
+      deviceCategory: body.deviceCategory === 'laptop' ? 'laptop' : 'desktop',
+      profileUsed: typeof body.profileUsed === 'string' ? body.profileUsed.trim().slice(0, 80) : 'Balanced',
+      metricUnit: typeof body.metricUnit === 'string' ? body.metricUnit.trim().slice(0, 32) : 'FPS',
+      beforeValue: Number(body.beforeValue),
+      afterValue: Number(body.afterValue),
+      beforeTempC: typeof body.beforeTempC === 'number' ? body.beforeTempC : null,
+      afterTempC: typeof body.afterTempC === 'number' ? body.afterTempC : null,
+      notes: typeof body.notes === 'string' ? body.notes.slice(0, 1000) : '',
+      recordedAt: typeof body.recordedAt === 'string' ? body.recordedAt.slice(0, 64) : new Date().toISOString(),
+    },
+  };
+}

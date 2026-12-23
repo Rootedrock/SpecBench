@@ -23,7 +23,12 @@ import {
   listSavedConfigurations,
 } from './db.js';
 import { collectLocalSystemSpecs } from './systemAgent.js';
-import { validateAnalyzePayload, validateCustomAppPayload } from './validation.js';
+import {
+  validateAnalyzePayload,
+  validateCustomAppPayload,
+  validateOptimizationHistoryPayload,
+  validateSavedProfilePayload,
+} from './validation.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -34,6 +39,10 @@ app.disable('x-powered-by');
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'"
+  );
   next();
 });
 app.use(
@@ -117,24 +126,12 @@ app.get('/api/profiles', (_req, res) => {
 });
 
 app.post('/api/profiles', (req, res) => {
-  const body = req.body ?? {};
-  if (!body.id || !body.profileName || !body.appName || !body.payload) {
-    res.status(400).json({ error: 'Invalid profile payload' });
+  const parsed = validateSavedProfilePayload(req.body);
+  if (!parsed.ok) {
+    res.status(400).json({ error: 'Invalid profile payload', details: parsed.errors });
     return;
   }
-  const saved = insertSavedConfiguration({
-    id: String(body.id),
-    profileName: String(body.profileName),
-    systemName: String(body.systemName || 'Unnamed Device'),
-    deviceCategory: String(body.deviceCategory || 'desktop'),
-    appId: String(body.appId || 'unknown'),
-    appName: String(body.appName),
-    optimizationMode: String(body.optimizationMode || 'balanced'),
-    recommendedSummary: String(body.recommendedSummary || ''),
-    estimatedMetric: String(body.estimatedMetric || ''),
-    payload: body.payload,
-    createdAt: body.createdAt || new Date().toISOString(),
-  });
+  const saved = insertSavedConfiguration(parsed.data);
   res.status(201).json(saved);
 });
 
@@ -148,26 +145,12 @@ app.get('/api/history', (_req, res) => {
 });
 
 app.post('/api/history', (req, res) => {
-  const body = req.body ?? {};
-  if (!body.id || !body.appName || typeof body.beforeValue !== 'number' || typeof body.afterValue !== 'number') {
-    res.status(400).json({ error: 'Invalid history payload' });
+  const parsed = validateOptimizationHistoryPayload(req.body);
+  if (!parsed.ok) {
+    res.status(400).json({ error: 'Invalid history payload', details: parsed.errors });
     return;
   }
-  const inserted = insertOptimizationHistory({
-    id: String(body.id),
-    appId: String(body.appId || 'custom'),
-    appName: String(body.appName),
-    deviceName: String(body.deviceName || 'Device'),
-    deviceCategory: String(body.deviceCategory || 'desktop'),
-    profileUsed: String(body.profileUsed || 'Balanced'),
-    metricUnit: String(body.metricUnit || 'FPS'),
-    beforeValue: Number(body.beforeValue),
-    afterValue: Number(body.afterValue),
-    beforeTempC: typeof body.beforeTempC === 'number' ? body.beforeTempC : null,
-    afterTempC: typeof body.afterTempC === 'number' ? body.afterTempC : null,
-    notes: String(body.notes || ''),
-    recordedAt: body.recordedAt || new Date().toISOString(),
-  });
+  const inserted = insertOptimizationHistory(parsed.data);
   res.status(201).json(inserted);
 });
 

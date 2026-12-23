@@ -8,28 +8,38 @@ import type { DetectedGpuCandidate, DeviceCategory, GpuClass, IdentificationStat
 const execFileAsync = promisify(execFile);
 
 function inferGpuManufacturer(model: string): string | null {
-  if (/nvidia|geforce|quadro|rtx|gtx/i.test(model)) return 'NVIDIA';
+  if (/nvidia|geforce|quadro|rtx|gtx|\bgt\s*\d{3}/i.test(model)) return 'NVIDIA';
   if (/amd|ati|radeon/i.test(model)) return 'AMD';
-  if (/intel|iris|uhd|arc\b/i.test(model)) return 'Intel';
+  if (/intel|iris|uhd|\bhd graphics|arc\b/i.test(model)) return 'Intel';
   if (/apple/i.test(model)) return 'Apple';
+  if (/qualcomm|adreno/i.test(model)) return 'Qualcomm';
   return null;
 }
+
+const VIRTUAL_DISPLAY_RE = /basic display|remote|virtual|parsec|citrix|rdp|displaylink|mirror|hyper-v/i;
 
 function classifyGpuClass(model: string, deviceCategory: DeviceCategory | null): GpuClass | null {
   const lower = model.toLowerCase();
   if (
     lower.includes('iris') ||
     lower.includes('uhd') ||
+    lower.includes('hd graphics') ||
     lower.includes('vega') ||
-    lower.includes('780m') ||
-    lower.includes('760m') ||
-    lower.includes('680m') ||
+    /(610|660|680|740|760|780|880|890)m\b/.test(lower) ||
+    /(130|140)v\b/.test(lower) ||
     lower.includes('radeon graphics') ||
+    lower.includes('adreno') ||
     lower.includes('apple')
   ) {
     return 'integrated';
   }
-  if (deviceCategory === 'laptop' || lower.includes('laptop') || lower.includes('mobile') || lower.includes('max-q')) {
+  if (
+    deviceCategory === 'laptop' ||
+    lower.includes('laptop') ||
+    lower.includes('mobile') ||
+    lower.includes('max-q') ||
+    /\bmx\s*\d{3}\b/i.test(lower)
+  ) {
     return 'laptop_dedicated';
   }
   if (deviceCategory === 'desktop') {
@@ -244,26 +254,109 @@ export async function collectLocalSystemSpecs(): Promise<{
       }
     }
   } else if (platform === 'win32') {
-    const psCmd = await safeExec('powershell', [
-      '-NoProfile',
-      '-Command',
-      'Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM | ConvertTo-Json',
+    const winScript = [
+      '$c=Get-CimInstance Win32_Processor|Select-Object -First 1;',
+      '$cs=Get-CimInstance Win32_ComputerSystem|Select-Object -First 1;',
+      '$b=Get-CimInstance Win32_Battery|Select-Object -First 1;',
+      '$gs=@(Get-CimInstance Win32_VideoController|Select-Object Name,AdapterRAM);',
+      '$disks=@(try{Get-PhysicalDisk|Select-Object MediaType,BusType}catch{@()});',
+      '$sysDrive=Get-CimInstance Win32_LogicalDisk -Filter "DeviceID=\'C:\'"|Select-Object Size,FreeSpace;',
+      '@{cpu=$c;cs=$cs;bat=$b;gpus=$gs;disks=$disks;sysDrive=$sysDrive}|ConvertTo-Json -Compress -Depth 3',
+    ].join('');
+
+    const [psOut, nvidiaOut] = await Promise.all([
+      safeExec('powershell', ['-NoProfile', '-Command', winScript], 4500),
+      safeExec('nvidia-smi', [
+        '--query-gpu=name,memory.total,temperature.gpu,power.limit',
+        '--format=csv,noheader,nounits',
+      ]),
     ]);
-    if (psCmd) {
+
+    if (psOut) {
       try {
-        const raw = JSON.parse(psCmd);
-        const list = Array.isArray(raw) ? raw : [raw];
-        for (const item of list) {
-          if (!item?.Name) continue;
-          const mfg = inferGpuManufacturer(String(item.Name));
-          const cls = classifyGpuClass(String(item.Name), deviceCategory);
+        const info = JSON.parse(psOut) as {
+          cpu?: { Name?: string; NumberOfCores?: number; MaxClockSpeed?: number };
+          cs?: { Manufacturer?: string; Model?: string };
+          bat?: { EstimatedChargeRemaining?: number; BatteryStatus?: number } | null;
+          gpus?: Array<{ Name?: string; AdapterRAM?: number }> | { Name?: string; AdapterRAM?: number };
+          disks?: Array<{ MediaType?: string; BusType?: string }> | { MediaType?: string; BusType?: string };
+          sysDrive?: { Size?: number; FreeSpace?: number };
+        };
+
+        if (info.cpu?.Name && !cpuModel) cpuModel = String(info.cpu.Name).trim();
+        if (typeof info.cpu?.NumberOfCores === 'number' && info.cpu.NumberOfCores > 0) {
+          cores = info.cpu.NumberOfCores;
+        }
+        if (typeof info.cpu?.MaxClockSpeed === 'number' && info.cpu.MaxClockSpeed > 0) {
+          maxClockGhz = Number((info.cpu.MaxClockSpeed / 1000).toFixed(2));
+        }
+
+        if (info.cs?.Manufacturer) deviceManufacturer = String(info.cs.Manufacturer).trim();
+        if (info.cs?.Model) deviceModel = String(info.cs.Model).trim();
+
+        if (info.bat) {
+          deviceCategory = 'laptop';
+          if (typeof info.bat.EstimatedChargeRemaining === 'number') {
+            batteryPercent = Math.round(info.bat.EstimatedChargeRemaining);
+          }
+          if (typeof info.bat.BatteryStatus === 'number') {
+            acAdapterConnected = info.bat.BatteryStatus === 2 || info.bat.BatteryStatus >= 6;
+          }
+        } else if (info.cs) {
+          deviceCategory = 'desktop';
+        }
+
+        const diskList = Array.isArray(info.disks) ? info.disks : info.disks ? [info.disks] : [];
+        if (diskList.some((d) => /nvme/i.test(String(d.BusType || '')))) storageType = 'NVMe SSD';
+        else if (diskList.some((d) => /ssd/i.test(String(d.MediaType || '')))) storageType = 'SATA SSD';
+        else if (diskList.some((d) => /hdd/i.test(String(d.MediaType || '')))) storageType = 'HDD';
+
+        if (typeof info.sysDrive?.Size === 'number' && info.sysDrive.Size > 0) {
+          storageTotalGb = Math.round(info.sysDrive.Size / 1024 ** 3);
+        }
+        if (typeof info.sysDrive?.FreeSpace === 'number' && info.sysDrive.FreeSpace >= 0) {
+          storageAvailableGb = Math.round(info.sysDrive.FreeSpace / 1024 ** 3);
+        }
+
+        const nvidiaRows = (nvidiaOut || '')
+          .split('\n')
+          .map((line) => line.split(',').map((s) => s.trim()))
+          .filter((parts) => Boolean(parts[0]));
+
+        for (const [name, memMb, temp, powerLimit] of nvidiaRows) {
+          const vramGb = memMb && !Number.isNaN(Number(memMb)) ? Math.round(Number(memMb) / 1024) : null;
+          const tempC = temp && !Number.isNaN(Number(temp)) ? Math.round(Number(temp)) : null;
+          const pwrW = powerLimit && !Number.isNaN(Number(powerLimit)) ? Math.round(Number(powerLimit)) : null;
+          detectedGpus.push({
+            index: detectedGpus.length,
+            model: name,
+            manufacturer: 'NVIDIA',
+            gpuClass: classifyGpuClass(name, deviceCategory),
+            dedicatedVramGb: vramGb,
+            temperatureC: tempC,
+            powerLimitWatts: pwrW,
+            source: 'local_agent',
+          });
+        }
+
+        const gpuList = Array.isArray(info.gpus) ? info.gpus : info.gpus ? [info.gpus] : [];
+        for (const item of gpuList) {
+          const rawName = item?.Name ? String(item.Name).trim() : '';
+          if (!rawName || VIRTUAL_DISPLAY_RE.test(rawName)) continue;
+          const mfg = inferGpuManufacturer(rawName);
+          if (mfg === 'NVIDIA' && detectedGpus.some((g) => g.manufacturer === 'NVIDIA')) {
+            continue;
+          }
+          const cls = classifyGpuClass(rawName, deviceCategory);
+          // WMI Win32_VideoController.AdapterRAM overflows uint32 (~4293918720 bytes) for >4 GB GPUs
+          const rawAdapterRam = Number(item.AdapterRAM);
           const adapterRamGb =
-            item.AdapterRAM && !Number.isNaN(Number(item.AdapterRAM)) && Number(item.AdapterRAM) > 0
-              ? Math.round(Number(item.AdapterRAM) / 1024 ** 3)
+            !Number.isNaN(rawAdapterRam) && rawAdapterRam > 0 && rawAdapterRam < 4293918720
+              ? Math.round(rawAdapterRam / 1024 ** 3)
               : null;
           detectedGpus.push({
             index: detectedGpus.length,
-            model: String(item.Name),
+            model: rawName,
             manufacturer: mfg,
             gpuClass: cls,
             dedicatedVramGb: cls === 'integrated' ? 0 : adapterRamGb,
@@ -273,7 +366,7 @@ export async function collectLocalSystemSpecs(): Promise<{
           });
         }
       } catch {
-        // ignore
+        // ignore malformed PowerShell JSON
       }
     }
   } else if (platform === 'darwin') {
@@ -383,10 +476,16 @@ export async function collectLocalSystemSpecs(): Promise<{
       graphicsApis: platform === 'linux' ? ['Vulkan', 'OpenGL'] : platform === 'win32' ? ['DirectX 12', 'Vulkan'] : ['Metal'],
       rawRendererString: gpuModel,
       benchmarkId: matchedGpu?.id ?? null,
-      supportsDlss: gpuManufacturer === 'NVIDIA' && /rtx/i.test(gpuModel || ''),
+      supportsDlss:
+        matchedGpu?.desktop?.supportsDlss ??
+        matchedGpu?.laptop?.supportsDlss ??
+        (gpuManufacturer === 'NVIDIA' && /rtx/i.test(gpuModel || '')),
       supportsFsr: true,
       supportsXess: gpuManufacturer !== 'Apple',
-      supportsRayTracing: /rtx|rx 6\d00|rx 7\d00|arc/i.test(gpuModel || ''),
+      supportsRayTracing:
+        matchedGpu?.desktop?.supportsRayTracing ??
+        matchedGpu?.laptop?.supportsRayTracing ??
+        /\brtx\b|\brx\s*[679]\d{3}\b|\barc\s*[ab]\d{3}/i.test(gpuModel || ''),
       supportsCuda: gpuManufacturer === 'NVIDIA',
     },
     ram: {
